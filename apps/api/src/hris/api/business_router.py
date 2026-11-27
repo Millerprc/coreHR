@@ -23,6 +23,7 @@ from hris.modules.workforce.extended_api import router as workforce_operations_r
 from hris.modules.workforce.historical_roster_api import router as historical_roster_router
 from hris.modules.workforce.labels_api import router as labels_router
 from hris.modules.workforce.organization_api import router as organization_router
+from hris.modules.workforce.organization_excel_api import router as organization_excel_router
 from hris.modules.workforce.person_corrections_api import router as person_corrections_router
 from hris.modules.workforce.personnel_api import router as personnel_router
 from hris.modules.workforce.reporting_api import router as reporting_router
@@ -35,6 +36,7 @@ business_router.include_router(account_admin_router)
 business_router.include_router(configuration_router)
 business_router.include_router(import_router)
 business_router.include_router(organization_router)
+business_router.include_router(organization_excel_router)
 business_router.include_router(workforce_operations_router)
 business_router.include_router(historical_roster_router)
 business_router.include_router(person_corrections_router)

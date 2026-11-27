@@ -52,6 +52,7 @@ class AttendanceRuleSetListResponse(BaseModel):
 
 
 class AttendanceRuleSetUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Z0-9_]+$")
     name: str | None = Field(default=None, min_length=1, max_length=200)
     timezone: str | None = Field(default=None, min_length=1, max_length=100)
     effective_from: date | None = None

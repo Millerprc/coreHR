@@ -3,17 +3,22 @@
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+import hashlib
+import json
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import ValidationError
 
 from hris.core.errors import ApiError
+from hris.core.config import get_settings
 from hris.core.personnel_security import mask_text
 from hris.core.search import like_pattern
 from hris.modules.platform.models import NumberSequence
+from hris.modules.platform.import_models import ImportBatchRow
 from hris.modules.workforce.extended_schemas import (
     AgreementRelationshipCreate,
     EmploymentAssignmentCreate,
@@ -23,7 +28,9 @@ from hris.modules.workforce.extended_schemas import (
     HeadcountPlanCreate,
     HeadcountSnapshotGenerate,
     JobCreate,
+    JobEdit,
     JobDimensionCreate,
+    JobDimensionEdit,
     JobDimensionResponse,
     JobDimensionVersionCreate,
     JobResponse,
@@ -42,6 +49,7 @@ from hris.modules.workforce.models import (
     HeadcountPlan,
     HeadcountFreeze,
     HeadcountSnapshot,
+    HrEvent,
     OccupancyRule,
     JobCatalog,
     JobCatalogVersion,
@@ -49,6 +57,7 @@ from hris.modules.workforce.models import (
     JobDimensionVersion,
     LegalEntity,
     Organization,
+    OrganizationPersonRelation,
     OrganizationVersion,
     Person,
     PersonDocument,
@@ -164,7 +173,7 @@ class ExtendedWorkforceService:
             if version.parent_dimension_id is not None
             else None
         )
-        return JobDimensionResponse(
+        response = JobDimensionResponse(
             id=dimension.id,
             dimension_type=dimension.dimension_type,
             code=dimension.code,
@@ -179,6 +188,8 @@ class ExtendedWorkforceService:
             version=version.version,
             notes=version.notes,
         )
+        response.edit_token = hashlib.sha256(response.model_dump_json().encode()).hexdigest()
+        return response
 
     async def _resolve_parent_dimension(
         self,
@@ -241,6 +252,10 @@ class ExtendedWorkforceService:
         self,
         payload: JobDimensionCreate,
     ) -> JobDimensionResponse:
+        await self._lock_job_architecture()
+        self._check_taxonomy(payload.dimension_type, payload.parent_dimension_type)
+        if payload.dimension_type == "GRADE":
+            await self.ensure_grade_rank_available(payload.sort_order, payload.effective_from)
         existing = await self._session.scalar(
             select(JobDimension).where(
                 JobDimension.dimension_type == payload.dimension_type,
@@ -292,14 +307,79 @@ class ExtendedWorkforceService:
         )
         return await self._dimension_response(dimension, version)
 
+    async def edit_job_dimension(self, dimension_id: UUID, payload: JobDimensionEdit) -> JobDimensionResponse:
+        # DATA-EDIT-20261126: locked correction, not a new effective version; protect references/history.
+        await self._lock_job_architecture()
+        dimension = await self._session.get(JobDimension, dimension_id, with_for_update=True)
+        if dimension is None:
+            raise ApiError(status_code=404, code="JOB_DIMENSION_NOT_FOUND", message="基础资料不存在")
+        versions = list((await self._session.scalars(select(JobDimensionVersion).where(
+            JobDimensionVersion.dimension_id == dimension.id).order_by(JobDimensionVersion.version))).all())
+        version = next((v for v in versions if v.version == payload.target_version), None)
+        today = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+        if version is None or (version.effective_to is not None and version.effective_to < today) or (version.effective_from > today and version != versions[-1]):
+            raise ApiError(status_code=409, code="JOB_DIMENSION_HISTORY_READONLY", message="历史版本及非最新未来版本不可编辑")
+        before = await self._dimension_response(dimension, version)
+        if payload.edit_token != before.edit_token:
+            raise ApiError(status_code=409, code="JOB_DIMENSION_EDIT_CONFLICT", message="资料已被修改，请刷新后重试")
+        if payload.effective_from != version.effective_from or payload.effective_to != version.effective_to:
+            raise ApiError(status_code=422, code="JOB_DIMENSION_EDIT_PERIOD_FIXED", message="编辑不改变生效期间，请使用新增版本")
+        structural = payload.code != dimension.code or any(getattr(payload, key) != getattr(before, key) for key in (
+            "parent_dimension_type", "parent_dimension_code", "sort_order", "status"))
+        if structural:
+            # EDIT-UNUSED-20261126: validated imports are consumers before their
+            # target rows exist; keep their string references resolvable.
+            data = ImportBatchRow.payload
+            import_refs = [
+                ImportBatchRow.target_id == dimension.id,
+                (data["dimension_type"].as_string() == dimension.dimension_type)
+                & (data["dimension_code"].as_string() == dimension.code),
+                (data["parent_dimension_type"].as_string() == dimension.dimension_type)
+                & (data["parent_dimension_code"].as_string() == dimension.code),
+            ]
+            import_field = {"LEVEL": "level_code", "GRADE": "grade_code", "CLASS": "class_code",
+                            "SEQUENCE": "sequence_code", "DUTY": "duty_code", "SUBCATEGORY": "subclass_code"}.get(dimension.dimension_type)
+            if import_field:
+                import_refs.append(data[import_field].as_string() == dimension.code)
+            if await self._session.scalar(select(ImportBatchRow.id).where(or_(*import_refs)).limit(1)):
+                raise ApiError(status_code=409, code="JOB_DIMENSION_REFERENCED", message="基础资料已有导入引用，仅允许编辑名称和备注")
+            await self._check_dimension_references(dimension, today)
+        if payload.code != dimension.code:
+            if len(versions) > 1:
+                raise ApiError(status_code=409, code="JOB_DIMENSION_CODE_HISTORY", message="编号已用于历史版本，不能直接修改")
+            # Historical string and FK references must remain resolvable after corrections.
+            await self._check_dimension_references(dimension, date.min)
+            duplicate = await self._session.scalar(select(JobDimension.id).where(JobDimension.dimension_type == dimension.dimension_type, JobDimension.code == payload.code))
+            if duplicate:
+                raise ApiError(status_code=409, code="JOB_DIMENSION_CODE_EXISTS", message="同类型编号已存在")
+        self._check_taxonomy(dimension.dimension_type, payload.parent_dimension_type)
+        parent = await self._resolve_parent_dimension(parent_type=payload.parent_dimension_type,
+            parent_code=payload.parent_dimension_code, effective_at=max(today, version.effective_from), child_id=dimension.id) if structural else None
+        if dimension.dimension_type == "GRADE" and payload.sort_order != version.sort_order:
+            await self.ensure_grade_rank_available(payload.sort_order, today)
+        dimension.code = payload.code
+        for key in ("name", "sort_order", "status", "notes"):
+            setattr(version, key, getattr(payload, key))
+        if structural:
+            version.parent_dimension_id = parent.id if parent else None
+        await self._session.flush()
+        result = await self._dimension_response(dimension, version)
+        self._audit(action="edit", object_type="job_dimension", object_id=dimension.id,
+            reason="直接编辑（系统记录）", before=before.model_dump(mode="json"), after=result.model_dump(mode="json"))
+        return result
+
     async def create_job_dimension_version(
         self,
         dimension_id: UUID,
         payload: JobDimensionVersionCreate,
     ) -> JobDimensionResponse:
+        await self._lock_job_architecture()
         dimension = await self._session.get(JobDimension, dimension_id, with_for_update=True)
         if dimension is None:
             raise ApiError(status_code=404, code="JOB_DIMENSION_NOT_FOUND", message="职务维度不存在")
+        self._check_taxonomy(dimension.dimension_type, payload.parent_dimension_type)
+        if payload.status == "inactive":
+            await self._check_dimension_references(dimension, payload.effective_from)
         latest = await self._session.scalar(
             select(JobDimensionVersion)
             .where(JobDimensionVersion.dimension_id == dimension.id)
@@ -309,6 +389,11 @@ class ExtendedWorkforceService:
         )
         if latest is None:
             raise ApiError(status_code=409, code="JOB_DIMENSION_VERSION_MISSING", message="职务维度缺少初始版本")
+        if dimension.dimension_type == "GRADE" and payload.sort_order != latest.sort_order:
+            await self._check_dimension_references(dimension, payload.effective_from)
+            await self.ensure_grade_rank_available(payload.sort_order, payload.effective_from)
+        if payload.effective_to is not None and (latest.effective_to is None or payload.effective_to < latest.effective_to):
+            await self._check_dimension_references(dimension, payload.effective_to + timedelta(days=1))
         if payload.effective_from <= latest.effective_from:
             raise ApiError(
                 status_code=409,
@@ -394,6 +479,136 @@ class ExtendedWorkforceService:
         )
         return items, total or 0
 
+    async def _lock_job_architecture(self) -> None:
+        # WFC-POSITION-R20261118: serialize references and disable checks across all writers.
+        await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext('corehr:job-architecture'))"))
+
+    async def import_job_rows(self, rows: list[dict[str, Any]], *, dimensions: bool, dry_run: bool) -> dict[str, Any]:
+        # WFC-POSITION-R20261118: never trust a previous preview; rollback the entire batch on any error.
+        await self._lock_job_architecture()
+        errors: list[dict[str, Any]] = []
+        batch = await self._session.begin_nested()
+        try:
+            for index, row in enumerate(rows, 1):
+                try:
+                    async with self._session.begin_nested():
+                        if dimensions:
+                            await self.create_job_dimension(JobDimensionCreate.model_validate(row))
+                        else:
+                            await self.create_job(JobCreate.model_validate(row))
+                except ValidationError as error:
+                    errors.append({"row": index, "code": "VALIDATION_ERROR", "message": "; ".join(e["msg"] for e in error.errors())})
+                except ApiError as error:
+                    errors.append({"row": index, "code": error.code, "message": error.message})
+            if dry_run or errors:
+                await batch.rollback()
+            else:
+                await batch.commit()
+        except BaseException:
+            if batch.is_active:
+                await batch.rollback()
+            raise
+        return {"total": len(rows), "valid": len(rows) - len(errors), "errors": errors, "committed": not dry_run and not errors}
+
+    @staticmethod
+    def _check_taxonomy(kind: str, parent: str | None) -> None:
+        required = {"FAMILY": None, "CATEGORY": "FAMILY", "SUBCATEGORY": "CATEGORY", "DUTY": None}
+        if kind in required and parent != required[kind]:
+            raise ApiError(status_code=422, code="JOB_TAXONOMY_PARENT_INVALID", message="职位族→职位类→职位子类必须逐级关联；职务独立维护")
+
+    async def _check_dimension_references(self, dimension: JobDimension, at: date) -> None:
+        children = await self._session.scalar(select(JobDimensionVersion.id).where(
+            JobDimensionVersion.parent_dimension_id == dimension.id,
+            or_(JobDimensionVersion.status == "active", at == date.min),
+            or_(JobDimensionVersion.effective_to.is_(None), JobDimensionVersion.effective_to >= at),
+        ).limit(1))
+        versions = (await self._session.scalars(select(JobCatalogVersion).where(
+            or_(JobCatalogVersion.status == "active", at == date.min),
+            or_(JobCatalogVersion.effective_to.is_(None), JobCatalogVersion.effective_to >= at),
+        ))).all()
+        referenced = bool(children)
+        for version in versions:
+            if dimension.id in (version.level_dimension_id, version.grade_dimension_id, version.class_dimension_id,
+                                 version.sequence_dimension_id, version.duty_dimension_id, version.subclass_dimension_id):
+                referenced = True
+            for interval in version.grade_ranges:
+                keys = ("level_code",) if dimension.dimension_type == "LEVEL" else ("grade_min_code", "grade_max_code") if dimension.dimension_type == "GRADE" else ()
+                if any(interval[key] == dimension.code for key in keys):
+                    referenced = True
+                if dimension.dimension_type == "GRADE" and not referenced:
+                    ranks = []
+                    for code in (interval["grade_min_code"], dimension.code, interval["grade_max_code"]):
+                        resolved = await self._dimension_at(dimension_type="GRADE", code=code, effective_at=max(at, version.effective_from))
+                        ranks.append(resolved[1].sort_order if resolved else None)
+                    if all(rank is not None for rank in ranks) and ranks[0] <= ranks[1] <= ranks[2]:
+                        referenced = True
+        if referenced:
+            raise ApiError(status_code=409, code="JOB_DIMENSION_REFERENCED", message="基础资料仍被当前或未来职位/下级分类引用")
+
+    async def ensure_grade_rank_available(self, rank: int, at: date) -> None:
+        # WFC-POSITION-R20261118: inserting/moving a grade must not redefine an already used interval.
+        versions = (await self._session.scalars(select(JobCatalogVersion).where(
+            JobCatalogVersion.status == "active",
+            or_(JobCatalogVersion.effective_to.is_(None), JobCatalogVersion.effective_to >= at),
+        ))).all()
+        for version in versions:
+            for interval in version.grade_ranges:
+                day = max(at, version.effective_from)
+                lower = await self._dimension_at(dimension_type="GRADE", code=interval["grade_min_code"], effective_at=day)
+                upper = await self._dimension_at(dimension_type="GRADE", code=interval["grade_max_code"], effective_at=day)
+                if lower and upper and lower[1].sort_order <= rank <= upper[1].sort_order:
+                    raise ApiError(status_code=409, code="JOB_GRADE_RANK_REFERENCED", message="拟用排序位于当前或未来职位已引用区间，不能插入或移入")
+
+    async def _resolve_position_architecture(self, payload: JobCreate | JobVersionCreate) -> dict[str, JobDimension]:
+        await self._lock_job_architecture()
+        if not payload.grade_ranges:
+            if payload.duty_code or payload.subclass_code:
+                raise ApiError(status_code=422, code="JOB_GRADE_RANGES_REQUIRED", message="职位至少配置一个职级职等区间")
+            return await self._resolve_job_dimensions(level_code=payload.level_code, grade_code=payload.grade_code,
+                class_code=payload.class_code, sequence_code=payload.sequence_code, effective_at=payload.effective_from)
+        if not payload.duty_code or not payload.subclass_code:
+            raise ApiError(status_code=422, code="JOB_ARCHITECTURE_REQUIRED", message="请选择职务和职位子类")
+        result: dict[str, JobDimension] = {}
+        async def resolve(kind: str, code: str) -> tuple[JobDimension, JobDimensionVersion]:
+            item = await self._dimension_at(dimension_type=kind, code=code, effective_at=payload.effective_from)
+            if item is None:
+                raise ApiError(status_code=422, code="JOB_DIMENSION_NOT_EFFECTIVE", message=f"{kind}:{code}不存在或未启用")
+            return item
+        result["duty"], _ = await resolve("DUTY", payload.duty_code)
+        result["subclass"], leaf = await resolve("SUBCATEGORY", payload.subclass_code)
+        for key, kind in (("category", "CATEGORY"), ("family", "FAMILY")):
+            parent = await self._session.get(JobDimension, leaf.parent_dimension_id) if leaf.parent_dimension_id else None
+            if parent is None or parent.dimension_type != kind:
+                raise ApiError(status_code=422, code="JOB_TAXONOMY_PARENT_INVALID", message="职位分类层级不完整")
+            result[key], leaf = await resolve(kind, parent.code)
+        # WFC-POSITION-R20261118: sequence is CATEGORY, never create a second new reference.
+        seen: dict[str, list[tuple[int, int]]] = {}
+        for interval in payload.grade_ranges:
+            level, _ = await resolve("LEVEL", interval.level_code)
+            low, low_version = await resolve("GRADE", interval.grade_min_code)
+            _, high_version = await resolve("GRADE", interval.grade_max_code)
+            lo, hi = low_version.sort_order, high_version.sort_order
+            if lo > hi or (lo == hi and interval.grade_min_code != interval.grade_max_code):
+                raise ApiError(status_code=422, code="JOB_GRADE_RANGE_INVALID", message="职等区间顺序无效或排序不明确")
+            members = (await self._session.scalars(select(JobDimensionVersion).join(
+                JobDimension, JobDimension.id == JobDimensionVersion.dimension_id,
+            ).where(
+                JobDimension.dimension_type == "GRADE",
+                JobDimensionVersion.effective_from <= payload.effective_from,
+                or_(JobDimensionVersion.effective_to.is_(None), JobDimensionVersion.effective_to >= payload.effective_from),
+                JobDimensionVersion.sort_order >= lo, JobDimensionVersion.sort_order <= hi,
+            ))).all()
+            if any(item.status != "active" for item in members) or len({item.sort_order for item in members}) != len(members):
+                raise ApiError(status_code=422, code="JOB_GRADE_RANGE_INVALID", message="职等区间包含禁用项或重复排序")
+            if any(lo <= end and hi >= start for start, end in seen.get(interval.level_code, [])):
+                raise ApiError(status_code=422, code="JOB_GRADE_RANGE_OVERLAP", message="同职级的职等区间不能重复或重叠")
+            seen.setdefault(interval.level_code, []).append((lo, hi))
+            if "level" not in result:
+                result["level"], result["grade"] = level, low
+        if payload.class_code:
+            result["class"], _ = await resolve("CLASS", payload.class_code)
+        return result
+
     async def _resolve_job_dimensions(
         self,
         *,
@@ -430,14 +645,19 @@ class ExtendedWorkforceService:
         version: JobCatalogVersion,
         dimensions: dict[str, JobDimension],
     ) -> JobResponse:
-        return JobResponse(
+        response = JobResponse(
             id=job.id,
             code=job.code,
             name=version.name,
             level_code=dimensions["level"].code,
             grade_code=dimensions["grade"].code,
-            class_code=dimensions["class"].code,
-            sequence_code=dimensions["sequence"].code,
+            class_code=dimensions["class"].code if "class" in dimensions else "",
+            duty_code=dimensions["duty"].code if "duty" in dimensions else None,
+            subclass_code=dimensions["subclass"].code if "subclass" in dimensions else None,
+            category_code=dimensions["category"].code if "category" in dimensions else None,
+            family_code=dimensions["family"].code if "family" in dimensions else None,
+            grade_ranges=version.grade_ranges,
+            sequence_code=dimensions["sequence"].code if "sequence" in dimensions else "",
             status=version.status,
             effective_from=version.effective_from,
             effective_to=version.effective_to,
@@ -446,6 +666,8 @@ class ExtendedWorkforceService:
             notes=version.notes,
             attributes=version.attributes,
         )
+        response.edit_token = hashlib.sha256(response.model_dump_json().encode()).hexdigest()
+        return response
 
     async def _job_version_at(
         self,
@@ -475,6 +697,9 @@ class ExtendedWorkforceService:
         )
 
     async def _job_effective_at(self, job_id: UUID, effective_at: date) -> bool:
+        # EDIT-UNUSED-20261126: reference writers validate under the same lock
+        # as direct edits, not before waiting on an FK insert.
+        await self._lock_job_architecture()
         if await self._job_version_at(job_id, effective_at) is not None:
             return True
         legacy = await self._session.get(JobCatalog, job_id)
@@ -496,39 +721,51 @@ class ExtendedWorkforceService:
     async def _job_dimensions_for_version(
         self,
         version: JobCatalogVersion,
+        effective_at: date | None = None,
     ) -> dict[str, JobDimension] | None:
         dimension_ids = {
             "level": version.level_dimension_id,
             "grade": version.grade_dimension_id,
             "class": version.class_dimension_id,
             "sequence": version.sequence_dimension_id,
+            "duty": version.duty_dimension_id,
+            "subclass": version.subclass_dimension_id,
         }
-        if any(value is None for value in dimension_ids.values()):
+        if any(dimension_ids[key] is None for key in ("level", "grade")):
             return None
         dimensions: dict[str, JobDimension] = {}
         for key, dimension_id in dimension_ids.items():
+            if dimension_id is None:
+                continue
             dimension = await self._session.get(JobDimension, dimension_id)
             if dimension is None:
                 return None
             dimensions[key] = dimension
+        child = dimensions.get("subclass")
+        for key in ("category", "family"):
+            if child is None:
+                break
+            resolved = await self._session.scalar(select(JobDimensionVersion).where(
+                JobDimensionVersion.dimension_id == child.id,
+                JobDimensionVersion.effective_from <= (effective_at or version.effective_from),
+                or_(JobDimensionVersion.effective_to.is_(None), JobDimensionVersion.effective_to >= (effective_at or version.effective_from)),
+            ).order_by(JobDimensionVersion.version.desc()).limit(1))
+            child = await self._session.get(JobDimension, resolved.parent_dimension_id) if resolved and resolved.parent_dimension_id else None
+            if child:
+                dimensions[key] = child
         return dimensions
 
     async def create_job(self, payload: JobCreate) -> JobResponse:
+        await self._lock_job_architecture()
         await self._ensure_unique(JobCatalog, JobCatalog.code, payload.code, "JOB_CODE_EXISTS")
-        dimensions = await self._resolve_job_dimensions(
-            level_code=payload.level_code,
-            grade_code=payload.grade_code,
-            class_code=payload.class_code,
-            sequence_code=payload.sequence_code,
-            effective_at=payload.effective_from,
-        )
+        dimensions = await self._resolve_position_architecture(payload)
         job = JobCatalog(
             code=payload.code,
             name=payload.name,
-            level_code=payload.level_code,
-            grade_code=payload.grade_code,
+            level_code=dimensions["level"].code,
+            grade_code=dimensions["grade"].code,
             class_code=payload.class_code,
-            sequence_code=payload.sequence_code,
+            sequence_code=dimensions["sequence"].code if "sequence" in dimensions else "",
             status=payload.status,
             effective_from=payload.effective_from,
             effective_to=payload.effective_to,
@@ -542,8 +779,11 @@ class ExtendedWorkforceService:
             name=payload.name,
             level_dimension_id=dimensions["level"].id,
             grade_dimension_id=dimensions["grade"].id,
-            class_dimension_id=dimensions["class"].id,
-            sequence_dimension_id=dimensions["sequence"].id,
+            class_dimension_id=dimensions["class"].id if "class" in dimensions else None,
+            sequence_dimension_id=dimensions["sequence"].id if "sequence" in dimensions else None,
+            duty_dimension_id=dimensions["duty"].id if "duty" in dimensions else None,
+            subclass_dimension_id=dimensions["subclass"].id if "subclass" in dimensions else None,
+            grade_ranges=[item.model_dump() for item in payload.grade_ranges],
             status=payload.status,
             effective_from=payload.effective_from,
             effective_to=payload.effective_to,
@@ -564,11 +804,85 @@ class ExtendedWorkforceService:
         )
         return self._job_response(job, version, dimensions)
 
+    async def edit_job(self, job_id: UUID, payload: JobEdit) -> JobResponse:
+        # DATA-EDIT-20261126: explicit position correction; never rewrite history or downstream facts.
+        await self._lock_job_architecture()
+        job = await self._session.get(JobCatalog, job_id, with_for_update=True)
+        if job is None:
+            raise ApiError(status_code=404, code="JOB_NOT_FOUND", message="职位不存在")
+        versions = list((await self._session.scalars(select(JobCatalogVersion).where(JobCatalogVersion.job_id == job.id).order_by(JobCatalogVersion.version))).all())
+        version = next((v for v in versions if v.version == payload.target_version), None)
+        today = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+        if version is None or (version.effective_to is not None and version.effective_to < today) or (version.effective_from > today and version != versions[-1]):
+            raise ApiError(status_code=409, code="JOB_HISTORY_READONLY", message="历史版本及非最新未来版本不可编辑")
+        dimensions = await self._job_dimensions_for_version(version)
+        if dimensions is None:
+            raise ApiError(status_code=409, code="JOB_ARCHITECTURE_REQUIRED", message="旧职位缺少维度关联，请先完成数据整理")
+        before = self._job_response(job, version, dimensions)
+        if payload.edit_token != before.edit_token:
+            raise ApiError(status_code=409, code="JOB_EDIT_CONFLICT", message="职位已被修改，请刷新后重试")
+        if payload.effective_from != version.effective_from or payload.effective_to != version.effective_to:
+            raise ApiError(status_code=422, code="JOB_EDIT_PERIOD_FIXED", message="编辑不改变生效期间，请使用新增版本")
+        structural = any(payload.model_dump(mode="json")[key] != before.model_dump(mode="json").get(key) for key in (
+            "code", "status", "source_job_id", "attributes", "duty_code", "subclass_code", "grade_ranges", "class_code", "sequence_code", "level_code", "grade_code"))
+        if structural:
+            # Covers assignments, headcount/freeze/snapshots and recruitment through their FKs.
+            # EDIT-UNUSED-20261126: pending import batches hold string references too.
+            if await self._session.scalar(select(ImportBatchRow.id).where(or_(
+                ImportBatchRow.target_id == job.id,
+                ImportBatchRow.payload["job_code"].as_string() == job.code,
+            )).limit(1)):
+                raise ApiError(status_code=409, code="JOB_REFERENCED", message="职位已有导入引用，仅允许编辑名称和备注")
+            for table in JobCatalog.metadata.tables.values():
+                if table.name == "job_catalog_versions":
+                    continue
+                for column in table.columns:
+                    if any(fk.target_fullname == "job_catalog.id" for fk in column.foreign_keys):
+                        if await self._session.scalar(select(column).where(column == job.id).limit(1)):
+                            raise ApiError(status_code=409, code="JOB_REFERENCED", message="职位已被业务数据引用，仅允许编辑名称和备注")
+            def contains_reference(value: Any) -> bool:
+                if isinstance(value, dict):
+                    return any((key in {"job_id", "job_code"} and str(item) in {str(job.id), job.code}) or contains_reference(item) for key, item in value.items())
+                return isinstance(value, list) and any(contains_reference(item) for item in value)
+            events = (await self._session.scalars(select(HrEvent))).all()
+            if any(event.object_type in {"job", "job_catalog"} and event.object_id == job.id for event in events) or any(contains_reference(data) for event in events for data in (event.planned_payload, event.before_payload, event.actual_payload)):
+                raise ApiError(status_code=409, code="JOB_REFERENCED", message="职位已被人事事件引用，仅允许编辑名称和备注")
+            # EDIT-UNUSED-20261126: concurrent positions store their job ID in
+            # note JSON rather than a foreign key; preserve that reference too.
+            notes = await self._session.scalars(select(OrganizationPersonRelation.note).where(OrganizationPersonRelation.note.is_not(None)))
+            for note in notes:
+                try:
+                    reference = json.loads(note)
+                except (ValueError, TypeError):
+                    continue  # Legacy free-text notes are not structured job references.
+                if contains_reference(reference):
+                    raise ApiError(status_code=409, code="JOB_REFERENCED", message="职位已被兼岗关系引用，仅允许编辑名称和备注")
+            if payload.code != job.code:
+                if len(versions) > 1:
+                    raise ApiError(status_code=409, code="JOB_CODE_HISTORY", message="职位编号已用于历史版本，不能直接修改")
+                await self._ensure_unique(JobCatalog, JobCatalog.code, payload.code, "JOB_CODE_EXISTS")
+            dimensions = await self._resolve_position_architecture(payload)
+            for key in ("level", "grade", "class", "sequence", "duty", "subclass"):
+                setattr(version, f"{key}_dimension_id", dimensions[key].id if key in dimensions else None)
+            version.grade_ranges = [item.model_dump() for item in payload.grade_ranges]
+            version.status, version.source_job_id, version.attributes = payload.status, payload.source_job_id, payload.attributes
+            job.code = payload.code
+        version.name, version.notes = payload.name, payload.notes
+        if version == versions[-1]:
+            job.name, job.status, job.attributes = version.name, version.status, version.attributes
+            for key in ("level", "grade", "class", "sequence"):
+                setattr(job, f"{key}_code", dimensions[key].code if key in dimensions else "")
+        await self._session.flush()
+        result = self._job_response(job, version, dimensions)
+        self._audit(action="edit", object_type="job", object_id=job.id, reason="直接编辑（系统记录）", before=before.model_dump(mode="json"), after=result.model_dump(mode="json"))
+        return result
+
     async def create_job_version(
         self,
         job_id: UUID,
         payload: JobVersionCreate,
     ) -> JobResponse:
+        await self._lock_job_architecture()
         job = await self._session.get(JobCatalog, job_id, with_for_update=True)
         if job is None:
             raise ApiError(status_code=404, code="JOB_NOT_FOUND", message="职务不存在")
@@ -581,19 +895,15 @@ class ExtendedWorkforceService:
         )
         if latest is None:
             raise ApiError(status_code=409, code="JOB_VERSION_MISSING", message="职务缺少初始版本")
+        if latest.duty_dimension_id is not None and not payload.grade_ranges:
+            raise ApiError(status_code=422, code="JOB_ARCHITECTURE_REQUIRED", message="新职位体系不能通过旧接口字段清空职务、分类和职级区间")
         if payload.effective_from <= latest.effective_from:
             raise ApiError(
                 status_code=409,
                 code="JOB_VERSION_DATE_NOT_FORWARD",
                 message="新版本生效日期必须晚于最新版本",
             )
-        dimensions = await self._resolve_job_dimensions(
-            level_code=payload.level_code,
-            grade_code=payload.grade_code,
-            class_code=payload.class_code,
-            sequence_code=payload.sequence_code,
-            effective_at=payload.effective_from,
-        )
+        dimensions = await self._resolve_position_architecture(payload)
         if latest.effective_to is None or latest.effective_to >= payload.effective_from:
             latest.effective_to = payload.effective_from - timedelta(days=1)
         latest.is_current = False
@@ -603,8 +913,11 @@ class ExtendedWorkforceService:
             name=payload.name,
             level_dimension_id=dimensions["level"].id,
             grade_dimension_id=dimensions["grade"].id,
-            class_dimension_id=dimensions["class"].id,
-            sequence_dimension_id=dimensions["sequence"].id,
+            class_dimension_id=dimensions["class"].id if "class" in dimensions else None,
+            sequence_dimension_id=dimensions["sequence"].id if "sequence" in dimensions else None,
+            duty_dimension_id=dimensions["duty"].id if "duty" in dimensions else None,
+            subclass_dimension_id=dimensions["subclass"].id if "subclass" in dimensions else None,
+            grade_ranges=[item.model_dump() for item in payload.grade_ranges],
             status=payload.status,
             effective_from=payload.effective_from,
             effective_to=payload.effective_to,
@@ -618,8 +931,8 @@ class ExtendedWorkforceService:
         job.name = version.name
         job.level_code = dimensions["level"].code
         job.grade_code = dimensions["grade"].code
-        job.class_code = dimensions["class"].code
-        job.sequence_code = dimensions["sequence"].code
+        job.class_code = dimensions["class"].code if "class" in dimensions else ""
+        job.sequence_code = dimensions["sequence"].code if "sequence" in dimensions else ""
         job.status = version.status
         job.effective_from = version.effective_from
         job.effective_to = version.effective_to
@@ -661,7 +974,7 @@ class ExtendedWorkforceService:
         ).all()
         items: list[JobResponse] = []
         for job, version in pairs:
-            dimensions = await self._job_dimensions_for_version(version)
+            dimensions = await self._job_dimensions_for_version(version, effective_at)
             if dimensions is None:
                 continue
             items.append(self._job_response(job, version, dimensions))
@@ -1291,6 +1604,8 @@ class ExtendedWorkforceService:
         self,
         payload: HeadcountFreezeCreate,
     ) -> HeadcountFreeze:
+        # EDIT-UNUSED-20261126: freeze references participate in position edit protection.
+        await self._lock_job_architecture()
         if (
             payload.organization_id is not None
             and await self._session.get(Organization, payload.organization_id) is None
@@ -1433,6 +1748,7 @@ class ExtendedWorkforceService:
         self,
         payload: HeadcountSnapshotGenerate,
     ) -> SnapshotBatch:
+        await self._lock_job_architecture()
         try:
             timezone = ZoneInfo(payload.timezone)
         except ZoneInfoNotFoundError as caught:

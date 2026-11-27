@@ -9,7 +9,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.config import get_settings
@@ -46,6 +46,10 @@ from hris.modules.attendance.models import (
     LeaveType,
     ScheduleAssignment,
     Shift,
+    ShiftCycle,
+    LeaveGrantRule,
+    LeaveGrantItem,
+    ScheduleSwap,
 )
 from hris.modules.platform.numbering import next_number
 from hris.modules.workflow.models import WorkflowInstance
@@ -56,6 +60,24 @@ _ATTENDANCE_PERIOD_LOCK_NAMESPACE = 1_096_049_732
 
 
 class ExtendedAttendanceService:
+    async def _lock_schedule_edit_dependencies(self, *, editing: bool = False) -> None:
+        # EDIT-UNUSED-20261126: all writers lock tables in the same order before
+        # mutable-reference reads and row locks. Ordinary writes still coexist.
+        mode = "SHARE ROW EXCLUSIVE" if editing else "ROW EXCLUSIVE"
+        await self._session.execute(text(
+            "LOCK TABLE schedule_assignments, schedule_publish_batches, schedule_swaps, "
+            "shift_cycles, flexible_windows, schedule_types, attendance_daily_results, shifts IN "
+            + mode + " MODE"
+        ))
+
+    async def _lock_leave_edit_dependencies(self, *, editing: bool = False) -> None:
+        # EDIT-UNUSED-20261126: approval/accrual row locks follow this table order.
+        mode = "SHARE ROW EXCLUSIVE" if editing else "ROW EXCLUSIVE"
+        await self._session.execute(text(
+            "LOCK TABLE leave_balance_accounts, leave_grant_rules, leave_grant_items, "
+            "leave_requests, leave_types IN " + mode + " MODE"
+        ))
+
     def __init__(self, session: AsyncSession, *, actor_id: UUID, trace_id: str) -> None:
         self._session = session
         self._actor_id = actor_id
@@ -327,6 +349,7 @@ class ExtendedAttendanceService:
         return [dict(row) for row in rows], total or 0
 
     async def create_shift(self, payload: ShiftCreate) -> Shift:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.scalar(select(Shift.id).where(Shift.code == payload.code)) is not None:
             raise ApiError(status_code=409, code="SHIFT_CODE_EXISTS", message="班次代码已存在")
         rule_set = await self._session.get(AttendanceRuleSet, payload.rule_set_id)
@@ -393,13 +416,27 @@ class ExtendedAttendanceService:
         return items, total or 0
 
     async def update_shift(self, shift_id: UUID, payload: ShiftUpdate) -> Shift:
+        # EDIT-UNUSED-20261126: lock reference writers while checking FK and JSON sequence references.
+        await self._lock_schedule_edit_dependencies(editing=True)
         shift = await self._session.get(Shift, shift_id, with_for_update=True)
         if shift is None:
             raise ApiError(status_code=404, code="SHIFT_NOT_FOUND", message="shift not found")
         changes = payload.model_dump(exclude_unset=True)
         rule_set_id = changes.get("rule_set_id")
+        if any(value is None for value in changes.values()):
+            raise ApiError(status_code=422, code="SHIFT_FIELD_REQUIRED", message="班次字段不能为空")
+        structural = any(key not in {"name", "status"} and getattr(shift, key) != value for key, value in changes.items())
+        if structural:
+            used = await self._session.scalar(select(ScheduleAssignment.id).where(ScheduleAssignment.shift_id == shift_id).limit(1))
+            swapped = await self._session.scalar(select(ScheduleSwap.id).where(or_(ScheduleSwap.original_shift_id == shift_id, ScheduleSwap.new_shift_id == shift_id)).limit(1))
+            calculated = await self._session.scalar(select(AttendanceDailyResult.id).where(AttendanceDailyResult.evidence["shift_id"].as_string() == str(shift_id)).limit(1))
+            cycles = (await self._session.scalars(select(ShiftCycle.shift_sequence))).all()
+            if used or swapped or calculated or any(str(shift_id) in [str(value) for value in sequence] for sequence in cycles):
+                raise ApiError(status_code=409, code="SHIFT_IN_USE", message="班次已被排班或轮班引用，仅允许修改名称")
+        if changes.get("code") and await self._session.scalar(select(Shift.id).where(Shift.code == changes["code"], Shift.id != shift_id).limit(1)):
+            raise ApiError(status_code=409, code="SHIFT_CODE_EXISTS", message="班次编号已存在")
         bound_rule_set = None
-        if rule_set_id is not None:
+        if rule_set_id is not None and rule_set_id != shift.rule_set_id:
             bound_rule_set = await self._session.get(AttendanceRuleSet, rule_set_id)
             if bound_rule_set is None:
                 raise ApiError(status_code=404, code="RULE_SET_NOT_FOUND", message="attendance rule set not found")
@@ -434,6 +471,7 @@ class ExtendedAttendanceService:
         return shift
 
     async def create_schedule(self, payload: ScheduleAssignmentCreate) -> ScheduleAssignment:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.get(Employment, payload.employment_id) is None:
             raise ApiError(status_code=404, code="EMPLOYMENT_NOT_FOUND", message="劳动关系不存在")
         if await self._session.get(Shift, payload.shift_id) is None:
@@ -504,6 +542,7 @@ class ExtendedAttendanceService:
         schedule_id: UUID,
         payload: ScheduleAssignmentUpdate,
     ) -> ScheduleAssignment:
+        await self._lock_schedule_edit_dependencies()
         schedule = await self._session.get(ScheduleAssignment, schedule_id, with_for_update=True)
         if schedule is None:
             raise ApiError(status_code=404, code="SCHEDULE_NOT_FOUND", message="schedule not found")
@@ -583,6 +622,7 @@ class ExtendedAttendanceService:
         return items, total or 0
 
     async def create_leave_type(self, payload: LeaveTypeCreate) -> LeaveType:
+        await self._lock_leave_edit_dependencies()
         if await self._session.scalar(
             select(LeaveType.id).where(LeaveType.code == payload.code)
         ) is not None:
@@ -617,10 +657,20 @@ class ExtendedAttendanceService:
         return items, total or 0
 
     async def update_leave_type(self, leave_type_id: UUID, payload: LeaveTypeUpdate) -> LeaveType:
+        await self._lock_leave_edit_dependencies(editing=True)
         leave_type = await self._session.get(LeaveType, leave_type_id, with_for_update=True)
         if leave_type is None:
             raise ApiError(status_code=404, code="LEAVE_TYPE_NOT_FOUND", message="leave type not found")
         changes = payload.model_dump(exclude_unset=True)
+        # EDIT-UNUSED-20261126: used leave types preserve identity, unit and balance rules; names remain editable.
+        if any(value is None for value in changes.values()):
+            raise ApiError(status_code=422, code="LEAVE_TYPE_FIELD_REQUIRED", message="假期类型字段不能为空")
+        if any(key in changes and changes[key] != getattr(leave_type, key) for key in ("code", "unit", "rules")):
+            for consumer in (LeaveRequest, LeaveBalanceAccount, LeaveGrantRule, LeaveGrantItem):
+                if await self._session.scalar(select(consumer.id).where(consumer.leave_type_id == leave_type_id).limit(1)):
+                    raise ApiError(status_code=409, code="LEAVE_TYPE_IN_USE", message="假期类型已被引用，仅允许修改名称；不能修改编号、单位或余额规则")
+        if changes.get("code") and await self._session.scalar(select(LeaveType.id).where(LeaveType.code == changes["code"], LeaveType.id != leave_type_id).limit(1)):
+            raise ApiError(status_code=409, code="LEAVE_TYPE_CODE_EXISTS", message="假期类型编号已存在")
         if "unit" in changes and changes["unit"] != leave_type.unit:
             account_exists = await self._session.scalar(
                 select(LeaveBalanceAccount.id).where(
@@ -650,6 +700,7 @@ class ExtendedAttendanceService:
         self,
         payload: LeaveBalanceTransactionCreate,
     ) -> LeaveBalanceTransaction:
+        await self._lock_leave_edit_dependencies()
         if await self._session.get(Employment, payload.employment_id) is None:
             raise ApiError(
                 status_code=404,
@@ -801,6 +852,7 @@ class ExtendedAttendanceService:
         reason: str,
         enforce_nonnegative: bool,
     ) -> LeaveBalanceTransaction:
+        await self._lock_leave_edit_dependencies()
         checksum = self._balance_transaction_checksum(
             employment_id=employment_id,
             leave_type_id=leave_type.id,
@@ -1041,6 +1093,7 @@ class ExtendedAttendanceService:
         await self._session.execute(select(func.pg_advisory_xact_lock(lock_key)))
 
     async def create_leave_request(self, payload: LeaveRequestCreate) -> LeaveRequest:
+        await self._lock_leave_edit_dependencies()
         if await self._session.get(Employment, payload.employment_id) is None:
             raise ApiError(status_code=404, code="EMPLOYMENT_NOT_FOUND", message="劳动关系不存在")
         if await self._session.get(LeaveType, payload.leave_type_id) is None:
@@ -1105,6 +1158,7 @@ class ExtendedAttendanceService:
         request_id: UUID,
         payload: LeaveRequestUpdate,
     ) -> LeaveRequest:
+        await self._lock_leave_edit_dependencies()
         request = await self._session.get(LeaveRequest, request_id, with_for_update=True)
         if request is None:
             raise ApiError(status_code=404, code="LEAVE_REQUEST_NOT_FOUND", message="leave request not found")
@@ -1185,6 +1239,7 @@ class ExtendedAttendanceService:
         request_id: UUID,
         payload: LeaveCancellationCreate,
     ) -> LeaveRequest:
+        await self._lock_leave_edit_dependencies()
         original = await self._session.get(LeaveRequest, request_id)
         if original is None:
             raise ApiError(status_code=404, code="LEAVE_REQUEST_NOT_FOUND", message="请假记录不存在")
@@ -1225,6 +1280,7 @@ class ExtendedAttendanceService:
         self,
         payload: AttendanceDailyCalculate,
     ) -> AttendanceDailyResult:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.get(Employment, payload.employment_id) is None:
             raise ApiError(status_code=404, code="EMPLOYMENT_NOT_FOUND", message="employment not found")
         await self._assert_period_not_frozen(payload.work_date, payload.work_date)

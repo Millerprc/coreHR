@@ -4,7 +4,7 @@
 from uuid import UUID, uuid4
 
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.modules.workforce.models import AuditLog
@@ -206,15 +206,15 @@ async def test_dictionary_reparent_updates_descendant_levels_and_rejects_cycles(
         headers=_auth(admin_token),
         json={"parent_item_id": None},
     )
-    assert moved.status_code == 200
-    assert moved.json()["level"] == 0
+    # EDIT-UNUSED-20261126: a child reference now protects structural edits.
+    assert moved.status_code == 409
 
     listed = await business_client.get(
         f"/api/v1/configuration/dictionaries/{dictionary['id']}/items",
         headers=_auth(admin_token),
     )
     levels = {item["id"]: item["level"] for item in listed.json()["items"]}
-    assert levels[ids[2]] == 1
+    assert levels[ids[2]] == 2
 
     cycle = await business_client.patch(
         f"/api/v1/configuration/dictionary-items/{ids[1]}",
@@ -223,3 +223,68 @@ async def test_dictionary_reparent_updates_descendant_levels_and_rejects_cycles(
     )
     assert cycle.status_code == 422
     assert cycle.json()["code"] == "DICTIONARY_ITEM_PARENT_INVALID"
+
+    leaf_move = await business_client.patch(f"/api/v1/configuration/dictionary-items/{ids[2]}", headers=_auth(admin_token), json={"parent_item_id": None})
+    assert leaf_move.status_code == 200
+    assert leaf_move.json()["level"] == 0
+
+
+async def test_unused_dictionary_and_item_codes_are_editable(business_client, admin_token, restricted_token):
+    dictionary = await _create_dictionary(business_client, admin_token, code="CUSTOM_UNUSED", name="自定义")
+    path = f"/api/v1/configuration/dictionaries/{dictionary['id']}"
+    denied = await business_client.patch(path, headers=_auth(restricted_token), json={"name": "禁止"})
+    assert denied.status_code == 403
+    changed = await business_client.patch(path, headers=_auth(admin_token), json={"code": "CUSTOM_RENAMED", "description": "修改说明"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["code"] == "CUSTOM_RENAMED"
+    row = await business_client.post(path+"/items", headers=_auth(admin_token), json={"code": "OLD", "name": "原项目"})
+    item_path = f"/api/v1/configuration/dictionary-items/{row.json()['id']}"
+    edited = await business_client.patch(item_path, headers=_auth(admin_token), json={"code": "NEW", "name": "新项目"})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["code"] == "NEW"
+    protected = await business_client.patch(path, headers=_auth(admin_token), json={"code": "NO_MORE"})
+    assert protected.status_code == 409
+    description = await business_client.patch(path, headers=_auth(admin_token), json={"name": "仍可改名称"})
+    assert description.status_code == 200
+    duplicate = await business_client.post(path+"/items", headers=_auth(admin_token), json={"code": "DUP", "name": "重复"})
+    conflict = await business_client.patch(item_path, headers=_auth(admin_token), json={"code": "DUP"})
+    assert duplicate.status_code == 201 and conflict.status_code == 409
+
+
+async def test_reserved_dictionary_string_contracts_cannot_be_renamed(business_client, admin_token):
+    dictionary = await _create_dictionary(business_client, admin_token, code="EMPLOYEE_TYPE", name="人员类型")
+    path = f"/api/v1/configuration/dictionaries/{dictionary['id']}"
+    changed = await business_client.patch(path, headers=_auth(admin_token), json={"code": "UNSAFE"})
+    assert changed.status_code == 409
+    row = await business_client.post(path+"/items", headers=_auth(admin_token), json={"code": "STAFF", "name": "正式员工"})
+    item_path = f"/api/v1/configuration/dictionary-items/{row.json()['id']}"
+    assert (await business_client.patch(item_path, headers=_auth(admin_token), json={"code": "UNSAFE"})).status_code == 409
+    assert (await business_client.patch(item_path, headers=_auth(admin_token), json={"name": "正式"})).status_code == 200
+
+
+async def test_validated_import_protects_dictionary_codes(business_client, admin_token, db_session):
+    dictionary = await _create_dictionary(business_client, admin_token, code="IMPORT_REF", name="导入引用")
+    path = f"/api/v1/configuration/dictionaries/{dictionary['id']}"
+    validated = await business_client.post(
+        "/api/v1/governance/import-batches/validate", headers=_auth(admin_token),
+        json={"entity_type": "dictionary_item", "source_system": "synthetic",
+              "source_table": "edit_reference", "idempotency_key": str(uuid4()),
+              "rows": [{"source_record_id": "one", "data": {
+                  "dictionary_code": "IMPORT_REF", "code": "ONE", "name": "合成项目"}}]},
+    )
+    assert validated.status_code == 201, validated.text
+    assert validated.json()["valid_rows"] == 1
+    # EDIT-UNUSED-20261126: validation must lock reference reads, not just execution writes.
+    locks = await db_session.scalars(text(
+        "SELECT relation::regclass::text FROM pg_locks WHERE pid = pg_backend_pid() "
+        "AND mode = 'ShareRowExclusiveLock' AND granted"
+    ))
+    assert {"data_dictionaries", "data_dictionary_items"} <= set(locks)
+    blocked = await business_client.patch(path, headers=_auth(admin_token), json={"code": "RENAMED"})
+    assert blocked.status_code == 409
+    executed = await business_client.post(
+        f"/api/v1/governance/import-batches/{validated.json()['id']}/execute",
+        headers=_auth(admin_token), json={"reason": "合成测试"},
+    )
+    assert executed.status_code == 200, executed.text
+    assert executed.json()["imported_rows"] == 1

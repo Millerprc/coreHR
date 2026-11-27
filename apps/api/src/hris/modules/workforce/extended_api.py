@@ -33,7 +33,10 @@ from hris.modules.workforce.extended_schemas import (
     HeadcountSnapshotBatchResponse,
     HeadcountSnapshotGenerate,
     JobCreate,
+    JobEdit,
+    JobImportRequest,
     JobDimensionCreate,
+    JobDimensionEdit,
     JobDimensionResponse,
     JobDimensionType,
     JobDimensionVersionCreate,
@@ -88,6 +91,27 @@ def service(db: AsyncSession, user: UserAccount, request: Request) -> ExtendedWo
 
 def business_date() -> date:
     return datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+
+
+# WFC-POSITION-R20261118: preview and commit use identical validation, one atomic batch.
+@router.post("/job-dimensions/import")
+async def import_job_dimensions(payload: JobImportRequest, request: Request, db: DbSession, user: AdminUser) -> dict:
+    return await service(db, user, request).import_job_rows(payload.rows, dimensions=True, dry_run=payload.dry_run)
+
+
+@router.patch("/job-dimensions/{dimension_id}", response_model=JobDimensionResponse)
+async def edit_job_dimension(dimension_id: UUID, payload: JobDimensionEdit, request: Request, db: DbSession, user: AdminUser) -> JobDimensionResponse:
+    return await service(db, user, request).edit_job_dimension(dimension_id, payload)
+
+
+@router.post("/jobs/import")
+async def import_jobs(payload: JobImportRequest, request: Request, db: DbSession, user: AdminUser) -> dict:
+    return await service(db, user, request).import_job_rows(payload.rows, dimensions=False, dry_run=payload.dry_run)
+
+
+@router.patch("/jobs/{job_id}", response_model=JobResponse)
+async def edit_job(job_id: UUID, payload: JobEdit, request: Request, db: DbSession, user: AdminUser) -> JobResponse:
+    return await service(db, user, request).edit_job(job_id, payload)
 
 
 @router.post("/legal-entities", response_model=LegalEntityResponse, status_code=201)

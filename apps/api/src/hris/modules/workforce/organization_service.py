@@ -2,9 +2,11 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import UTC, date, datetime, timedelta
+import hashlib
+import json
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select, text
@@ -13,8 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from hris.core.config import get_settings
 from hris.core.concurrency import VersionCommand
 from hris.core.errors import ApiError
+from hris.modules.platform.import_models import ImportBatchRow
 from hris.modules.platform.governance_models import OutboxEvent
-from hris.modules.platform.numbering import next_number
+from hris.modules.platform.numbering import advance_number_sequence, next_number
 from hris.modules.workforce.models import (
     AuditLog,
     CostCenter,
@@ -31,6 +34,7 @@ from hris.modules.workforce.organization_models import (
     BpServiceScope,
     OrganizationEvent,
     OrganizationLeader,
+    OrganizationHrg,
     PersonBpMembership,
     RevenueTargetMonth,
 )
@@ -48,11 +52,14 @@ from hris.modules.workforce.organization_schemas import (
     CostAllocationSet,
     CostAllocationView,
     CostCenterCreate,
+    CostCenterEdit,
     CostCenterView,
     OrganizationCreate,
+    OrganizationEdit,
     OrganizationEventPage,
     OrganizationEventView,
     OrganizationLeaderSet,
+    OrganizationSiblingOrder,
     OrganizationLegalEntitySet,
     OrganizationRelationsView,
     OrganizationTreeNode,
@@ -146,6 +153,8 @@ class OrganizationService:
         type_id: UUID,
         payload: OrganizationTypeUpdate,
     ) -> OrganizationTypeView:
+        # 2026-11-18：基础资料维护部门类型；停用与组织写入共用层级锁，防止检查后新增引用。
+        await self.lock_hierarchy()
         organization_type = await self._session.get(OrganizationType, type_id)
         if organization_type is None:
             raise ApiError(
@@ -153,9 +162,43 @@ class OrganizationService:
                 code="ORGANIZATION_TYPE_NOT_FOUND",
                 message="组织类型不存在",
             )
+        # EDIT-UNUSED-20261126: renamed codes must not change identifiers displayed by historical versions.
+        if payload.code is not None and payload.code != organization_type.code:
+            await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:type_code))"),
+                {"type_code": f"corehr:organization-type:{payload.code}"})
+            used = await self._session.scalar(select(OrganizationVersion.id).where(OrganizationVersion.organization_type_id == type_id).limit(1))
+            planned = await self._session.scalar(select(OrganizationEvent.id).where(
+                OrganizationEvent.status == "planned",
+                OrganizationEvent.payload["organization_type_id"].as_string() == str(type_id),
+            ).limit(1))
+            imported = await self._session.scalar(select(ImportBatchRow.id).where(or_(
+                ImportBatchRow.target_id == type_id,
+                ImportBatchRow.payload["organization_type_code"].as_string() == organization_type.code,
+            )).limit(1))
+            if used is not None or planned is not None or imported is not None:
+                raise ApiError(status_code=409, code="ORGANIZATION_TYPE_IN_USE", message="部门类型已被组织版本或导入引用，不能修改编号；可修改名称")
+            duplicate = await self._session.scalar(select(OrganizationType.id).where(OrganizationType.code == payload.code, OrganizationType.id != type_id))
+            if duplicate is not None:
+                raise ApiError(status_code=409, code="ORGANIZATION_TYPE_CODE_EXISTS", message="部门类型编号已存在")
+        if payload.is_active is False:
+            referenced = await self._session.scalar(
+                select(OrganizationVersion.id).where(
+                    OrganizationVersion.organization_type_id == type_id,
+                    OrganizationVersion.status == "active",
+                    or_(OrganizationVersion.effective_to.is_(None), OrganizationVersion.effective_to >= self.business_date()),
+                ).limit(1)
+            )
+            planned_reference = await self._session.scalar(
+                select(OrganizationEvent.id).where(
+                    OrganizationEvent.status == "planned",
+                    OrganizationEvent.payload["organization_type_id"].as_string() == str(type_id),
+                ).limit(1)
+            )
+            if referenced is not None or planned_reference is not None:
+                raise ApiError(status_code=409, code="ORGANIZATION_TYPE_IN_USE", message="部门类型仍被当前或未来生效的组织引用，不能停用")
         before = self._type_payload(organization_type)
         changes = payload.model_dump(
-            include={"name", "sort_order", "is_active"},
+            include={"code", "name", "sort_order", "is_active"},
             exclude_unset=True,
         )
         for field, value in changes.items():
@@ -178,7 +221,7 @@ class OrganizationService:
         )
         return OrganizationTypeView.model_validate(organization_type)
 
-    async def create(self, payload: OrganizationCreate) -> OrganizationView:
+    async def create(self, payload: OrganizationCreate, *, imported_code: str | None = None) -> OrganizationView:
         await self.lock_hierarchy()
         await self._lock_idempotency(payload.command.idempotency_key)
         existing_event = await self._event_by_idempotency(
@@ -201,12 +244,19 @@ class OrganizationService:
                 payload.effective_from,
             )
 
-        code = await next_number(
-            self._session,
-            sequence_code="ORG_NUMBER",
-            width=6,
-            max_value=999_999,
-        )
+        # ORG-IMPORT-20261118: explicit historical code is assigned before audit/outbox,
+        # under the same hierarchy lock as ordinary creation; never rename after creation.
+        if imported_code is not None:
+            if not imported_code.strip() or len(imported_code) > 50:
+                raise ApiError(status_code=422, code="ORGANIZATION_CODE_INVALID", message="组织编号须为1至50字符")
+            if await self._session.scalar(select(Organization.id).where(Organization.code == imported_code)):
+                raise ApiError(status_code=409, code="ORGANIZATION_CODE_EXISTS", message="组织编号已存在")
+            code = imported_code
+            if len(code) == 6 and code.isascii() and code.isdigit():
+                await advance_number_sequence(self._session, sequence_code="ORG_NUMBER", width=6,
+                                              max_value=999_999, minimum_value=int(code))
+        else:
+            code = await next_number(self._session, sequence_code="ORG_NUMBER", width=6, max_value=999_999)
         organization = Organization(code=code)
         self._session.add(organization)
         await self._session.flush()
@@ -267,7 +317,156 @@ class OrganizationService:
             organization.id,
             {"organization_id": str(organization.id), "version": 1},
         )
+        await self._write_inline_relations(organization.id, payload.model_dump(), payload.effective_from, payload.command.change_reason)
         return await self.get_as_of(organization.id, payload.effective_from)
+
+
+    async def reorder_siblings(self, payload: OrganizationSiblingOrder) -> list[OrganizationTreeNode]:
+        # ORG-SORT-20261119: display-only order, immediate and shared, without changing hierarchy.
+        await self.lock_hierarchy()
+        tree = await self.get_current_tree()
+        def find(nodes: list[OrganizationTreeNode]) -> OrganizationTreeNode | None:
+            for node in nodes:
+                if node.id == payload.parent_organization_id:
+                    return node
+                found = find(node.children)
+                if found:
+                    return found
+            return None
+        parent = find(tree)
+        requested = payload.organization_ids
+        if parent is None:
+            raise ApiError(status_code=422, code="ORGANIZATION_PARENT_NOT_ACTIVE", message="上级部门当前不存在或未启用")
+        before = [node.id for node in parent.children]
+        if len(set(requested)) != len(requested) or set(before) != set(requested):
+            raise ApiError(status_code=409, code="ORGANIZATION_SIBLINGS_CHANGED", message="同级部门已变化或排序包含非同级部门，请刷新后重试")
+        rows = (await self._session.scalars(select(Organization).where(Organization.id.in_(requested)))).all()
+        positions = {organization_id: position for position, organization_id in enumerate(requested)}
+        for row in rows:
+            row.sort_order = positions[row.id]
+        await self._session.flush()
+        await self._audit(action="organization.siblings.reorder", object_type="organization", object_id=parent.id,
+                          reason="拖动排序（系统记录）", before={"organization_ids": [str(value) for value in before]},
+                          after={"organization_ids": [str(value) for value in requested]})
+        return await self.get_current_tree()
+
+    async def _edit_token(self, organization_id: UUID) -> str:
+        """2026-11-18：业务version不因纠错增加，独立快照令牌防止覆盖并发修正及关联修改。"""
+        state = []
+        for model in (OrganizationVersion, OrganizationEvent, OrganizationLegalEntity, OrganizationLeader, OrganizationHrg):
+            rows = (await self._session.scalars(select(model).where(model.organization_id == organization_id).order_by(model.id))).all()
+            state.append([{column.name: getattr(row, column.name) for column in model.__table__.columns} for row in rows])
+        return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+
+    async def _check_edit(self, organization_id: UUID, payload: OrganizationEdit) -> None:
+        await self._lock_organization(organization_id)
+        aggregate = await self._aggregate_version(organization_id)
+        self._assert_expected_version(aggregate, payload.command)
+        if payload.edit_token != await self._edit_token(organization_id):
+            raise ApiError(status_code=409, code="ORGANIZATION_EDIT_CONFLICT", message="组织内容已被修改，请刷新后重试")
+
+    async def _validate_inline_relations(self, payload: dict[str, Any], effective_date: date) -> None:
+        for key, model in (("legal_entity_ids", LegalEntity), ("leader_person_ids", Person), ("hrg_person_ids", Person)):
+            ids = payload.get(key)
+            if ids is None:
+                continue
+            if len(set(ids)) != len(ids) or (key in {"leader_person_ids", "hrg_person_ids"} and len(ids) > 3):
+                raise ApiError(status_code=422, code="ORGANIZATION_RELATION_INVALID", message="关联不能重复，负责人及HRG各最多三人")
+            for raw_id in ids:
+                row = await self._session.get(model, UUID(str(raw_id)))
+                if row is None or row.status != "active":
+                    raise ApiError(status_code=422, code="ORGANIZATION_RELATION_INVALID", message="关联对象不存在或未启用")
+                if model is LegalEntity and (row.effective_from > effective_date or (row.effective_to is not None and row.effective_to < effective_date)):
+                    raise ApiError(status_code=422, code="LEGAL_ENTITY_NOT_EFFECTIVE", message="法人公司在指定日期无效")
+
+    async def _write_inline_relations(self, organization_id: UUID, data: dict[str, Any], effective_date: date, reason: str) -> None:
+        # 2026-11-18：一次保存同事务；纠错关联从今天起形成快照，不改写过去期间。
+        await self._validate_inline_relations(data, effective_date)
+        for key, model, foreign_key, kind in (
+            ("legal_entity_ids", OrganizationLegalEntity, "legal_entity_id", "LEGAL_ENTITY_SET"),
+            ("leader_person_ids", OrganizationLeader, "person_id", "LEADER_SET"),
+            ("hrg_person_ids", OrganizationHrg, "person_id", "HRG_SET"),
+        ):
+            if data.get(key) is None:
+                continue
+            ids = [UUID(str(value)) for value in data[key]]
+            rows = list((await self._session.scalars(select(model).where(model.organization_id == organization_id))).all())
+            current = [row for row in rows if row.effective_from <= effective_date and (row.effective_to is None or row.effective_to >= effective_date)]
+            if set(ids) == {getattr(row, foreign_key) for row in current}:
+                continue
+            # 不覆盖独立维护的未来关系；要求先处理冲突，再执行整组写入。
+            if any(row.effective_from > effective_date for row in rows):
+                raise ApiError(status_code=409, code="ORGANIZATION_RELATION_FUTURE_CONFLICT", message="已有后续关联版本，请先处理后续关联再保存")
+            before = [str(getattr(row, foreign_key)) for row in current]
+            for row in current:
+                if row.effective_from == effective_date:
+                    await self._session.delete(row)
+                else:
+                    row.effective_to = effective_date - timedelta(days=1)
+                    if model is OrganizationLegalEntity:
+                        row.is_current = False
+            await self._session.flush()
+            old_version = await self._relation_version(organization_id, kind)
+            next_version = old_version + 1
+            self._session.add_all([model(organization_id=organization_id, **{foreign_key: related_id}, effective_from=effective_date, effective_to=None, version=next_version) for related_id in ids])
+            await self._session.flush()
+            await self._record_relation_event(organization_id=organization_id, event_type=kind, effective_date=effective_date, command=VersionCommand(expected_version=old_version, idempotency_key=uuid4(), change_reason=reason), version=next_version, related_ids=ids)
+            await self._audit(action="organization.relation.correct", object_type="organization", object_id=organization_id, reason=reason, before={key: before}, after={key: [str(value) for value in ids]})
+
+    async def _validate_remaining_plans(self, organization_id: UUID) -> None:
+        self._hierarchy_versions = None
+        self._hierarchy_events = None
+        events = (await self._session.scalars(select(OrganizationEvent).where(OrganizationEvent.event_type == "VERSION_CHANGE", OrganizationEvent.status == "planned").order_by(OrganizationEvent.effective_date))).all()
+        for event in events:
+            parent = event.payload.get("parent_organization_id")
+            await self._validate_version_target(event.organization_id, UUID(parent) if parent else None, UUID(event.payload["organization_type_id"]), event.effective_date)
+
+    async def correct_current(self, organization_id: UUID, payload: OrganizationEdit) -> OrganizationView:
+        await self.lock_hierarchy()
+        await self._check_edit(organization_id, payload)
+        today = self.business_date()
+        actual = await self._latest_actual_version(organization_id)
+        state = await self._state_as_of(organization_id, today)
+        if actual.version != payload.target_version or state["version"] != actual.version or actual.effective_from > today or (actual.effective_to is not None and actual.effective_to < today):
+            raise ApiError(status_code=409, code="ORGANIZATION_VERSION_NOT_EDITABLE", message="只允许纠正当前生效版本")
+        await self._validate_version_target(organization_id, payload.parent_organization_id, payload.organization_type_id, today, current_organization_type_id=actual.organization_type_id)
+        await self._validate_inline_relations(payload.model_dump(), today)
+        before = self._version_payload(actual, None)
+        changes = payload.model_dump(include={"name", "organization_type_id", "parent_organization_id", "country_code"})
+        for key, value in changes.items():
+            setattr(actual, key, value)
+        actual.updated_at = datetime.now(UTC)
+        await self._session.flush()
+        await self._validate_remaining_plans(organization_id)
+        await self._write_inline_relations(organization_id, payload.model_dump(), today, payload.command.change_reason)
+        await self._audit(action="organization.version.correct", object_type="organization", object_id=organization_id, reason=payload.command.change_reason, before=before, after=self._version_payload(actual, None))
+        await self._outbox("organization.version.corrected", "organization", organization_id, {"organization_id": str(organization_id), "version": actual.version})
+        return await self.get_as_of(organization_id, today)
+
+    async def edit_planned(self, event_id: UUID, payload: OrganizationEdit) -> OrganizationEventView:
+        await self.lock_hierarchy()
+        event = await self._session.get(OrganizationEvent, event_id, populate_existing=True)
+        if event is None:
+            raise ApiError(status_code=404, code="ORGANIZATION_EVENT_NOT_FOUND", message="组织事件不存在")
+        await self._check_edit(event.organization_id, payload)
+        if event.event_type != "VERSION_CHANGE" or event.status != "planned" or event.effective_date <= self.business_date() or payload.target_version != event.expected_version + 1:
+            raise ApiError(status_code=409, code="ORGANIZATION_VERSION_NOT_EDITABLE", message="只允许编辑未来待生效版本")
+        await self._validate_version_target(event.organization_id, payload.parent_organization_id, payload.organization_type_id, event.effective_date)
+        await self._validate_inline_relations(payload.model_dump(), event.effective_date)
+        before = dict(event.payload)
+        data = payload.model_dump(mode="json", include={"name", "organization_type_id", "parent_organization_id", "country_code", "legal_entity_ids", "leader_person_ids", "hrg_person_ids"}, exclude_none=False)
+        # ORG-HRG-20261119: omitted/None relations preserve the plan; [] explicitly clears it.
+        # Keep None for scalar fields (parent/country), where it retains its clearing meaning.
+        for key in ("legal_entity_ids", "leader_person_ids", "hrg_person_ids"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        event.payload = {**event.payload, **data}
+        event.updated_at = datetime.now(UTC)
+        await self._session.flush()
+        await self._validate_remaining_plans(event.organization_id)
+        await self._audit(action="organization.version.edit_planned", object_type="organization_event", object_id=event.id, reason=payload.command.change_reason, before=before, after=event.payload)
+        await self._outbox("organization.version.edited", "organization", event.organization_id, {"event_id": str(event.id)})
+        return OrganizationEventView.model_validate(event)
 
     async def schedule_version(
         self,
@@ -287,6 +486,10 @@ class OrganizationService:
             "country_code": payload.country_code,
             "status": payload.status,
         }
+        for key in ("legal_entity_ids", "leader_person_ids", "hrg_person_ids"):
+            if getattr(payload, key) is not None:
+                event_payload[key] = [str(value) for value in getattr(payload, key)]
+        await self._validate_inline_relations(event_payload, payload.effective_date)
         existing_event = await self._event_by_idempotency(
             payload.command.idempotency_key
         )
@@ -311,6 +514,11 @@ class OrganizationService:
                 aggregate_version,
                 payload.command.expected_version,
             )
+
+        # ORG-DRAG-20261118: corrections do not increment aggregate versions; check the
+        # snapshot under the same lock before accepting a dragged department's new parent.
+        if payload.edit_token is not None and payload.edit_token != await self._edit_token(organization_id):
+            raise ApiError(status_code=409, code="ORGANIZATION_EDIT_CONFLICT", message="组织内容已被修改，请刷新后重新确认变更")
 
         latest_actual = await self._latest_actual_version(organization_id)
         if payload.effective_date <= latest_actual.effective_from:
@@ -393,7 +601,8 @@ class OrganizationService:
         event_id: UUID,
         command: VersionCommand,
     ) -> OrganizationEventView:
-        event = await self._session.get(OrganizationEvent, event_id)
+        await self.lock_hierarchy()
+        event = await self._session.get(OrganizationEvent, event_id, populate_existing=True)
         if event is None:
             raise ApiError(
                 status_code=404,
@@ -402,7 +611,7 @@ class OrganizationService:
             )
         if event.status == "cancelled":
             return OrganizationEventView.model_validate(event)
-        if event.status != "planned":
+        if event.status != "planned" or event.effective_date <= self.business_date():
             raise ApiError(
                 status_code=409,
                 code="ORGANIZATION_EVENT_NOT_CANCELLABLE",
@@ -519,7 +728,7 @@ class OrganizationService:
 
         nodes: dict[UUID, OrganizationTreeNode] = {}
         parents: dict[UUID, UUID | None] = {}
-        order: dict[UUID, tuple[int, str]] = {}
+        order: dict[UUID, tuple[int, int, str]] = {}
         for organization, version, organization_type in rows:
             state = overlay.get(organization.id)
             if state is None:
@@ -545,7 +754,7 @@ class OrganizationService:
                 status=status,
             )
             parents[organization.id] = parent_organization_id
-            order[organization.id] = (organization_type.sort_order, organization.code)
+            order[organization.id] = (organization.sort_order, organization_type.sort_order, organization.code)
 
         roots: list[OrganizationTreeNode] = []
         try:
@@ -668,6 +877,8 @@ class OrganizationService:
             ).all()
         )
         return OrganizationView(
+            edit_token=await self._edit_token(organization_id),
+            aggregate_version=await self._aggregate_version(organization_id),
             id=organization.id,
             code=organization.code,
             name=state["name"],
@@ -1251,15 +1462,33 @@ class OrganizationService:
                 )
             ).all()
         )
+        # ORG-HRG-20261119: resolve the same effective period as leaders, including future plans.
+        hrg_ids = list((await self._session.scalars(select(OrganizationHrg.person_id).where(
+            OrganizationHrg.organization_id == organization_id,
+            OrganizationHrg.effective_from <= effective_at,
+            or_(OrganizationHrg.effective_to.is_(None), OrganizationHrg.effective_to >= effective_at),
+        ).order_by(OrganizationHrg.person_id))).all())
+        legal_ids = [row.legal_entity_id for row in legal_rows]
+        leader_ids = [row.person_id for row in leader_rows]
+        planned = (await self._session.scalars(select(OrganizationEvent).where(OrganizationEvent.organization_id == organization_id, OrganizationEvent.event_type == "VERSION_CHANGE", OrganizationEvent.status == "planned", OrganizationEvent.effective_date <= effective_at).order_by(OrganizationEvent.effective_date))).all()
+        for event in planned:
+            if event.payload.get("legal_entity_ids") is not None:
+                legal_ids = [UUID(value) for value in event.payload["legal_entity_ids"]]
+            if event.payload.get("leader_person_ids") is not None:
+                leader_ids = [UUID(value) for value in event.payload["leader_person_ids"]]
+            if event.payload.get("hrg_person_ids") is not None:
+                hrg_ids = [UUID(value) for value in event.payload["hrg_person_ids"]]
         return OrganizationRelationsView(
+            hrg_person_ids=hrg_ids,
+            hrg_version=await self._relation_version_as_of(organization_id, "HRG_SET", effective_at),
             effective_at=effective_at,
-            legal_entity_ids=[row.legal_entity_id for row in legal_rows],
+            legal_entity_ids=legal_ids,
             legal_entity_version=await self._relation_version_as_of(
                 organization_id,
                 "LEGAL_ENTITY_SET",
                 effective_at,
             ),
-            leader_person_ids=[row.person_id for row in leader_rows],
+            leader_person_ids=leader_ids,
             leader_version=await self._relation_version_as_of(
                 organization_id,
                 "LEADER_SET",
@@ -1312,6 +1541,33 @@ class OrganizationService:
         )
         return CostCenterView.model_validate(cost_center)
 
+    async def edit_cost_center(self, center_id: UUID, payload: CostCenterEdit) -> CostCenterView:
+        # EDIT-UNUSED-20261126: serialize corrections with allocation writes; no historical identity rewrite.
+        await self.lock_hierarchy()
+        row = await self._session.get(CostCenter, center_id, with_for_update=True)
+        if row is None:
+            raise ApiError(status_code=404, code="COST_CENTER_NOT_FOUND", message="成本中心不存在")
+        if row.effective_to is not None and row.effective_to < self.business_date():
+            raise ApiError(status_code=409, code="HISTORICAL_RECORD_READ_ONLY", message="历史成本中心不可编辑")
+        if row.version != payload.expected_version:
+            raise ApiError(status_code=409, code="VERSION_CONFLICT", message="成本中心已更新，请刷新后重试")
+        changes = payload.model_dump(exclude={"expected_version"})
+        before = {key: getattr(row, key) for key in changes}
+        structural = any(value != before[key] for key, value in changes.items() if key != "name")
+        if structural and await self._session.scalar(select(OrganizationCostAllocation.id).where(OrganizationCostAllocation.cost_center_id == center_id).limit(1)):
+            raise ApiError(status_code=409, code="COST_CENTER_IN_USE", message="成本中心已被分摊引用，仅可修改名称")
+        await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:cost_center_code))"), {"cost_center_code": f"corehr:cost-center:{payload.code}"})
+        if await self._session.scalar(select(CostCenter.id).where(CostCenter.code == payload.code, CostCenter.id != center_id)):
+            raise ApiError(status_code=409, code="COST_CENTER_CODE_CONFLICT", message="成本中心代码已存在")
+        for key, value in changes.items():
+            setattr(row, key, value)
+        row.version += 1
+        await self._session.flush()
+        await self._audit(action="organization.cost_center.edit", object_type="cost_center", object_id=row.id,
+            reason="直接编辑（系统记录）", before={k: str(v) if isinstance(v, date) else v for k, v in before.items()},
+            after=payload.model_dump(mode="json", exclude={"expected_version"}))
+        return CostCenterView.model_validate(row)
+
     async def list_cost_centers(self) -> list[CostCenterView]:
         items = (
             await self._session.scalars(
@@ -1325,6 +1581,7 @@ class OrganizationService:
         organization_id: UUID,
         payload: CostAllocationSet,
     ) -> CostAllocationView:
+        await self.lock_hierarchy()
         await self._lock_idempotency(payload.command.idempotency_key)
         existing_event = await self._event_by_idempotency(
             payload.command.idempotency_key
@@ -1999,6 +2256,7 @@ class OrganizationService:
             current_organization_type_id=latest.organization_type_id,
         )
         before = self._version_payload(latest, None)
+        await self._write_inline_relations(event.organization_id, event.payload, event.effective_date, event.change_reason)
         latest.effective_to = event.effective_date - timedelta(days=1)
         latest.is_current = False
         await self._session.flush()

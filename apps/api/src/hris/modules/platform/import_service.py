@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -268,6 +268,16 @@ class ImportService:
         self,
         payload: ImportBatchValidate,
     ) -> tuple[ImportBatch, list[ImportBatchRow]]:
+        # EDIT-UNUSED-20261126: validation creates string references before import
+        # execution. Serialize those reads with direct dictionary edits as well.
+        if payload.entity_type in {"dictionary", "dictionary_item"}:
+            await self._session.execute(text(
+                "LOCK TABLE data_dictionaries, data_dictionary_items IN SHARE ROW EXCLUSIVE MODE"
+            ))
+        if payload.entity_type in {"job", "job_version", "job_dimension", "job_dimension_version"}:
+            await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext('corehr:job-architecture'))"))
+        if payload.entity_type in {"organization", "organization_version", "organization_type"}:
+            await OrganizationService(self._session, actor_id=self._actor_id, trace_id=self._trace_id).lock_hierarchy()
         request_checksum = self._checksum(payload.model_dump(mode="json"))
         existing = await self._session.scalar(
             select(ImportBatch).where(
@@ -494,6 +504,15 @@ class ImportService:
                 ),
             )
 
+        # WFC-POSITION-R20261118: legacy imports share the reference/disable transaction lock.
+        # Acquire it before ordering/reading dimensions or taking job-version row locks.
+        if batch.entity_type in {"job", "job_version", "job_dimension", "job_dimension_version"}:
+            await self._session.execute(text("SELECT pg_advisory_xact_lock(hashtext('corehr:job-architecture'))"))
+        # EDIT-UNUSED-20261126: acquire before ordering or reading dictionary parents.
+        if batch.entity_type in {"dictionary", "dictionary_item"}:
+            await self._session.execute(text(
+                "LOCK TABLE data_dictionaries, data_dictionary_items IN SHARE ROW EXCLUSIVE MODE"
+            ))
         batch.status = "executing"
         valid_rows = [row for row in rows if row.status == "valid"]
         if batch.entity_type == "dictionary_item":
@@ -2655,6 +2674,10 @@ class ImportService:
             )
         elif batch.entity_type == "job_dimension":
             payload = JobDimensionImport.model_validate(row.payload)
+            if payload.dimension_type == "GRADE":
+                await ExtendedWorkforceService(self._session, actor_id=self._actor_id, trace_id=self._trace_id).ensure_grade_rank_available(
+                    payload.sort_order, payload.effective_from,
+                )
             parent: JobDimension | None = None
             if payload.parent_dimension_type and payload.parent_dimension_code:
                 parent = await self._session.scalar(

@@ -11,6 +11,7 @@ Requirement: D-052 —— 批量维护允许部分成功并返回失败明细，
 """
 
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -47,9 +48,49 @@ from hris.modules.workforce.models import Employment
 class ScheduleManagementService(ExtendedAttendanceService):
     """排班管理服务。"""
 
+    async def update_master(
+        self,
+        kind: Literal["type", "cycle", "window"],
+        item_id: UUID,
+        payload: ScheduleTypeCreate | ShiftCycleCreate | FlexibleWindowCreate,
+    ) -> ScheduleType | ShiftCycle | FlexibleWindow:
+        # EDIT-UNUSED-20261126: explicit route/schema whitelist; never edit published rule containers.
+        models = {"type": ScheduleType, "cycle": ShiftCycle, "window": FlexibleWindow}
+        model = models[kind]
+        await self._lock_schedule_edit_dependencies(editing=True)
+        item = await self._session.get(model, item_id, with_for_update=True)
+        if item is None:
+            raise ApiError(status_code=404, code="SCHEDULE_MASTER_NOT_FOUND", message="排班基础资料不存在")
+        if kind != "type" and item.status != "draft":
+            raise ApiError(status_code=409, code="SCHEDULE_MASTER_NOT_DRAFT", message="已发布资料不能直接编辑，请建立新版本")
+        values = payload.model_dump()
+        if kind == "cycle":
+            values["shift_sequence"] = [str(value) for value in payload.shift_sequence]
+            for shift_id in payload.shift_sequence:
+                if await self._session.get(Shift, shift_id) is None:
+                    raise ApiError(status_code=422, code="SHIFT_NOT_FOUND", message="班次不存在")
+        if kind != "type" and await self._session.get(ScheduleType, payload.schedule_type_id) is None:
+            raise ApiError(status_code=422, code="SCHEDULE_TYPE_NOT_FOUND", message="排班类型不存在")
+        structural = any(key != "name" and getattr(item, key) != value for key, value in values.items())
+        if kind == "type" and structural:
+            for consumer in (ShiftCycle, FlexibleWindow, ScheduleAssignment, SchedulePublishBatch):
+                if await self._session.scalar(select(consumer.id).where(consumer.schedule_type_id == item_id).limit(1)):
+                    raise ApiError(status_code=409, code="SCHEDULE_MASTER_IN_USE", message="排班类型已被引用，仅允许修改名称")
+        if await self._session.scalar(select(model.id).where(model.code == payload.code, model.id != item_id).limit(1)):
+            raise ApiError(status_code=409, code="SCHEDULE_MASTER_CODE_EXISTS", message="编号已存在")
+        before = {key: str(getattr(item, key)) for key in values}
+        for key, value in values.items():
+            setattr(item, key, value)
+        await self._session.flush()
+        await self._session.refresh(item)
+        self._audit(action="attendance.master.edit", object_type=model.__tablename__, object_id=item.id,
+            before=before, after={key: str(value) for key, value in values.items()})
+        return item
+
     # —— 排班类型 ——
 
     async def create_schedule_type(self, payload: ScheduleTypeCreate) -> ScheduleType:
+        await self._lock_schedule_edit_dependencies()
         existing = await self._session.scalar(
             select(ScheduleType.id).where(ScheduleType.code == payload.code)
         )
@@ -94,6 +135,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
     # —— 轮班周期 ——
 
     async def create_shift_cycle(self, payload: ShiftCycleCreate) -> ShiftCycle:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.get(ScheduleType, payload.schedule_type_id) is None:
             raise ApiError(
                 status_code=404,
@@ -116,7 +158,10 @@ class ScheduleManagementService(ExtendedAttendanceService):
                     code="SHIFT_NOT_FOUND",
                     message="班次不存在",
                 )
-        cycle = ShiftCycle(**payload.model_dump(), status="draft")
+        # JSON sequence stores UUID strings, matching update and reference protection.
+        values = payload.model_dump()
+        values["shift_sequence"] = [str(value) for value in payload.shift_sequence]
+        cycle = ShiftCycle(**values, status="draft")
         self._session.add(cycle)
         await self._session.flush()
         self._audit(
@@ -163,6 +208,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
         self,
         payload: FlexibleWindowCreate,
     ) -> FlexibleWindow:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.get(ScheduleType, payload.schedule_type_id) is None:
             raise ApiError(
                 status_code=404,
@@ -226,6 +272,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
         Requirement: D-097 —— 明细上限 1000 条，超限整批拒绝。
         Requirement: D-052 —— 逐条校验，失败行返回原因，成功行照常写入。
         """
+        await self._lock_schedule_edit_dependencies()
         if len(payload.lines) > SCHEDULE_BATCH_MAX_LINES:
             raise ApiError(
                 status_code=422,
@@ -348,6 +395,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
         self,
         payload: SchedulePublishBatchCreate,
     ) -> SchedulePublishBatch:
+        await self._lock_schedule_edit_dependencies()
         if payload.schedule_type_id is not None and (
             await self._session.get(ScheduleType, payload.schedule_type_id) is None
         ):
@@ -424,6 +472,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
         batch_id: UUID,
     ) -> SchedulePublishBatch:
         """按期间发布草稿排班：草稿行转已发布并挂到本批次。"""
+        await self._lock_schedule_edit_dependencies()
         batch = await self._session.get(
             SchedulePublishBatch,
             batch_id,
@@ -484,6 +533,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
     # —— 换班记录 ——
 
     async def create_swap(self, payload: ScheduleSwapCreate) -> ScheduleSwap:
+        await self._lock_schedule_edit_dependencies()
         if await self._session.get(Employment, payload.employment_id_a) is None:
             raise ApiError(
                 status_code=404,
@@ -600,6 +650,7 @@ class ScheduleManagementService(ExtendedAttendanceService):
         swap_id: UUID,
         payload: ScheduleSwapUpdate,
     ) -> ScheduleSwap:
+        await self._lock_schedule_edit_dependencies()
         swap = await self._session.get(ScheduleSwap, swap_id, with_for_update=True)
         if swap is None:
             raise ApiError(

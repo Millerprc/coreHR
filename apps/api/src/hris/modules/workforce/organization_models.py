@@ -80,6 +80,21 @@ class OrganizationLeader(UuidPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
 
 
+class OrganizationHrg(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    # ORG-HRG-20261119: independent roster relationship, never a department leader alias.
+    __tablename__ = "organization_hrgs"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "person_id", "effective_from", "version"),
+        CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="effective_period_order"),
+    )
+    organization_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("organizations.id"), nullable=False, index=True)
+    person_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("persons.id"), nullable=False, index=True)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
+
+
 class PersonBpMembership(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "person_bp_memberships"
     __table_args__ = (

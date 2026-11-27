@@ -89,7 +89,8 @@ class DictionaryItemImport(ImportRequest):
 class OrganizationImport(ImportRequest):
     code: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$")
     name: str = Field(min_length=1, max_length=200)
-    organization_type_code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")
+    # ORG-TYPE-CODE-20261118: match OrganizationTypeCreate so CSV can reference mixed-case types.
+    organization_type_code: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,49}$")
     parent_code: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$",
@@ -108,7 +109,7 @@ class OrganizationImport(ImportRequest):
 class OrganizationVersionImport(ImportRequest):
     organization_code: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$")
     name: str = Field(min_length=1, max_length=200)
-    organization_type_code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")
+    organization_type_code: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,49}$")
     parent_code: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$",

@@ -20,13 +20,16 @@ from hris.modules.workforce.organization_schemas import (
     CostAllocationSet,
     CostAllocationView,
     CostCenterCreate,
+    CostCenterEdit,
     CostCenterView,
     OrganizationCreate,
+    OrganizationEdit,
     OrganizationEventPage,
     OrganizationEventView,
     OrganizationLeaderSet,
     OrganizationLegalEntitySet,
     OrganizationRelationsView,
+    OrganizationSiblingOrder,
     OrganizationTreeNode,
     OrganizationTypeCreate,
     OrganizationTypeUpdate,
@@ -155,6 +158,16 @@ async def current_organization_tree(
     return await organization_service.get_current_tree(as_of)
 
 
+@router.put("/api/v1/organizations/sibling-order", response_model=list[OrganizationTreeNode])
+async def reorder_organization_siblings(
+    payload: OrganizationSiblingOrder,
+    request: Request,
+    db: DbSession,
+    user: OrganizationAdmin,
+) -> list[OrganizationTreeNode]:
+    return await service(db, user, request).reorder_siblings(payload)
+
+
 @router.get(
     "/api/v1/organizations/{organization_id}",
     response_model=OrganizationView,
@@ -223,6 +236,16 @@ async def cancel_organization_event(
     user: OrganizationAdmin,
 ) -> OrganizationEventView:
     return await service(db, user, request).cancel_event(event_id, command)
+
+
+@router.post("/api/v1/organizations/{organization_id}/corrections", response_model=OrganizationView)
+async def correct_organization(organization_id: UUID, payload: OrganizationEdit, request: Request, db: DbSession, user: OrganizationAdmin) -> OrganizationView:
+    return await service(db, user, request).correct_current(organization_id, payload)
+
+
+@router.patch("/api/v1/organization-events/{event_id}", response_model=OrganizationEventView)
+async def edit_organization_event(event_id: UUID, payload: OrganizationEdit, request: Request, db: DbSession, user: OrganizationAdmin) -> OrganizationEventView:
+    return await service(db, user, request).edit_planned(event_id, payload)
 
 
 @router.post("/api/v1/organization-events/apply-due")
@@ -349,6 +372,11 @@ async def create_cost_center(
     user: OrganizationAdmin,
 ) -> CostCenterView:
     return await service(db, user, request).create_cost_center(payload)
+
+
+@router.patch("/api/v1/cost-centers/{center_id}", response_model=CostCenterView)
+async def edit_cost_center(center_id: UUID, payload: CostCenterEdit, request: Request, db: DbSession, user: OrganizationAdmin) -> CostCenterView:
+    return await service(db, user, request).edit_cost_center(center_id, payload)
 
 
 @router.get(

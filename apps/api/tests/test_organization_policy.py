@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from hris.core.concurrency import VersionCommand
+from hris.modules.workforce.organization_schemas import OrganizationEditCommand
 from hris.modules.workforce.organization_policy import (
     DomainViolation,
     assert_allocation_total,
@@ -62,3 +63,11 @@ def test_version_command_requires_expected_version_and_reason() -> None:
             idempotency_key=uuid4(),
             change_reason="",
         )
+
+
+def test_edit_command_defaults_system_reason_but_changes_require_user_reason() -> None:
+    # ORG-EDIT-REASON-20261118: only corrections/planned edits gain a server default.
+    payload = {"expected_version": 1, "idempotency_key": uuid4()}
+    assert OrganizationEditCommand(**payload).change_reason == "直接编辑（系统记录）"
+    with pytest.raises(ValidationError):
+        VersionCommand(**payload)

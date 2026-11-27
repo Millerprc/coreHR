@@ -18,6 +18,19 @@ class DictionaryCreate(ConfigurationRequest):
     description: str | None = Field(default=None, max_length=1000)
 
 
+class DictionaryUpdate(ConfigurationRequest):
+    code: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{1,99}$")
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    english_name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "DictionaryUpdate":
+        if not self.model_fields_set or any(getattr(self, key) is None for key in {"code", "name"} & self.model_fields_set):
+            raise ValueError("须提供修改内容，编号和名称不能为空")
+        return self
+
+
 class DictionaryItemCreate(ConfigurationRequest):
     code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_-]{0,99}$")
     name: str = Field(min_length=1, max_length=200)
@@ -28,6 +41,7 @@ class DictionaryItemCreate(ConfigurationRequest):
 
 
 class DictionaryItemUpdate(ConfigurationRequest):
+    code: str | None = Field(default=None, pattern=r"^[A-Z0-9][A-Z0-9_-]{0,99}$")
     name: str | None = Field(default=None, min_length=1, max_length=200)
     english_name: str | None = Field(default=None, max_length=200)
     parent_item_id: UUID | None = None
@@ -38,6 +52,8 @@ class DictionaryItemUpdate(ConfigurationRequest):
     def require_change(self) -> "DictionaryItemUpdate":
         if not self.model_fields_set:
             raise ValueError("至少提供一个修改字段")
+        if any(getattr(self, key) is None for key in {"code", "name", "sort_order"} & self.model_fields_set):
+            raise ValueError("编号、名称和排序不能为空")
         return self
 
 

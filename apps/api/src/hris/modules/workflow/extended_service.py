@@ -1297,6 +1297,11 @@ class LifecycleService:
         return datetime.now(ZoneInfo(get_settings().business_timezone)).date()
 
     async def _validate_hr_event(self, payload: HrEventCreate) -> None:
+        # EDIT-UNUSED-20261126: ordinary and batch events can hold job references
+        # in JSON before execution; coordinate validation with position edits.
+        await ExtendedWorkforceService(
+            self._session, actor_id=self._actor_id, trace_id=self._trace_id,
+        )._lock_job_architecture()
         employment_events = {
             "ONBOARDING",
             "CONFIRMATION",

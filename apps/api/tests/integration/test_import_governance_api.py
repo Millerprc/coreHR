@@ -1785,7 +1785,12 @@ async def test_organization_history_import_replaces_cancelled_date_without_ambig
             )
         ).all()
     )
-    assert [event.status for event in events] == ["cancelled", "planned"]
+    # EDIT-UNUSED-20261126 regression: transaction timestamps may tie; check
+    # source identities instead of relying on unspecified database tie ordering.
+    assert {str(event.id): event.status for event in events} == {
+        scheduled.json()["id"]: "cancelled",
+        replacement_execution.json()["rows"][0]["target_id"]: "planned",
+    }
 
 
 async def test_organization_history_execution_rechecks_source_and_event_fingerprint(

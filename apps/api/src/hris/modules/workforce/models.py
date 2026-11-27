@@ -40,6 +40,8 @@ class Organization(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "organizations"
 
     code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    # ORG-SORT-20261119: shared display order is immediate, independent of effective versions.
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class OrganizationVersion(UuidPrimaryKeyMixin, TimestampMixin, Base):
@@ -194,6 +196,10 @@ class JobDimensionVersion(UuidPrimaryKeyMixin, TimestampMixin, Base):
 
 class JobCatalogVersion(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "job_catalog_versions"
+    # WFC-POSITION-R20261118: preserve legacy columns; new references belong to each version.
+    duty_dimension_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("job_dimensions.id"))
+    subclass_dimension_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("job_dimensions.id"))
+    grade_ranges: Mapped[list[dict[str, str]]] = mapped_column(JSON, nullable=False, default=list)
     __table_args__ = (
         UniqueConstraint("job_id", "version"),
         CheckConstraint("version > 0", name="version_positive"),

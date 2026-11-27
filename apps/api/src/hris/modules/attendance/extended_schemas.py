@@ -68,6 +68,7 @@ class ShiftResponse(BaseModel):
 
 
 class ShiftUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=50)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     start_time: time | None = None
     end_time: time | None = None
@@ -193,6 +194,7 @@ class LeaveTypeResponse(BaseModel):
 
 
 class LeaveTypeUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=50)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     unit: Literal["day", "hour"] | None = None
     status: Literal["active", "inactive"] | None = None

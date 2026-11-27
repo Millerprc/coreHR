@@ -2,6 +2,7 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import date, datetime
+import json
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -35,7 +36,7 @@ class LegalEntityResponse(BaseModel):
     effective_to: date | None
 
 
-JobDimensionType = Literal["LEVEL", "GRADE", "CLASS", "SEQUENCE"]
+JobDimensionType = Literal["LEVEL", "GRADE", "CLASS", "SEQUENCE", "DUTY", "FAMILY", "CATEGORY", "SUBCATEGORY"]
 JobStatus = Literal["active", "inactive"]
 
 
@@ -92,7 +93,17 @@ class JobDimensionVersionCreate(BaseModel):
         return self
 
 
+class JobDimensionEdit(JobDimensionVersionCreate):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    # DATA-EDIT-20261126: direct correction retains version dates; no user reason required.
+    code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    target_version: int = Field(ge=1)
+    edit_token: str = Field(min_length=1)
+    change_reason: str = "直接编辑（系统记录）"
+
+
 class JobDimensionResponse(BaseModel):
+    edit_token: str = ""
     id: UUID
     dimension_type: JobDimensionType
     code: str
@@ -108,13 +119,37 @@ class JobDimensionResponse(BaseModel):
     notes: str | None
 
 
-class JobCreate(BaseModel):
+class JobGradeRange(BaseModel):
+    level_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    grade_min_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    grade_max_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+
+
+class JobImportRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=500)
+    dry_run: bool = True
+
+    @model_validator(mode="after")
+    def limit_payload_size(self) -> "JobImportRequest":
+        if len(json.dumps(self.rows, ensure_ascii=False).encode("utf-8")) > 2 * 1024 * 1024:
+            raise ValueError("导入数据不得超过2MiB")
+        return self
+
+
+class JobArchitectureFields(BaseModel):
+    # WFC-POSITION-R20261118: independent duty, leaf taxonomy and multiple grade intervals.
+    duty_code: str | None = Field(default=None, pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    subclass_code: str | None = Field(default=None, pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    grade_ranges: list[JobGradeRange] = Field(default_factory=list, max_length=100)
+
+
+class JobCreate(JobArchitectureFields):
     code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
     name: str = Field(min_length=1, max_length=200)
-    level_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    grade_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    class_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    sequence_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    level_code: str = Field(default="", max_length=50)
+    grade_code: str = Field(default="", max_length=50)
+    class_code: str = Field(default="", max_length=50)
+    sequence_code: str = Field(default="", max_length=50)
     status: JobStatus = "active"
     effective_from: date
     effective_to: date | None = None
@@ -130,12 +165,12 @@ class JobCreate(BaseModel):
         return self
 
 
-class JobVersionCreate(BaseModel):
+class JobVersionCreate(JobArchitectureFields):
     name: str = Field(min_length=1, max_length=200)
-    level_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    grade_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    class_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
-    sequence_code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    level_code: str = Field(default="", max_length=50)
+    grade_code: str = Field(default="", max_length=50)
+    class_code: str = Field(default="", max_length=50)
+    sequence_code: str = Field(default="", max_length=50)
     status: JobStatus = "active"
     effective_from: date
     effective_to: date | None = None
@@ -151,7 +186,18 @@ class JobVersionCreate(BaseModel):
         return self
 
 
-class JobResponse(BaseModel):
+class JobEdit(JobVersionCreate):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    code: str = Field(pattern=r"^[A-Z0-9][A-Z0-9_.-]{0,49}$")
+    target_version: int = Field(ge=1)
+    edit_token: str = Field(min_length=1)
+    change_reason: str = "直接编辑（系统记录）"
+
+
+class JobResponse(JobArchitectureFields):
+    edit_token: str = ""
+    family_code: str | None = None
+    category_code: str | None = None
     id: UUID
     code: str
     name: str

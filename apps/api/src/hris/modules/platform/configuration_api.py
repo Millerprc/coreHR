@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from hris.core.database import get_db
 from hris.modules.platform.configuration_schemas import (
     DictionaryCreate,
+    DictionaryUpdate,
     DictionaryItemCreate,
     DictionaryItemDeactivate,
     DictionaryItemListResponse,
@@ -51,6 +52,12 @@ async def create_dictionary(
         actor_id=user.id,
         trace_id=str(request.state.trace_id),
     ).create_dictionary(payload)
+    return DictionaryResponse.model_validate(result)
+
+
+@router.patch("/dictionaries/{dictionary_id}", response_model=DictionaryResponse)
+async def update_dictionary(dictionary_id: UUID, payload: DictionaryUpdate, db: DbSession, user: ConfigurationAdmin, request: Request) -> DictionaryResponse:
+    result = await ConfigurationService(db, actor_id=user.id, trace_id=str(request.state.trace_id)).update_dictionary(dictionary_id, payload)
     return DictionaryResponse.model_validate(result)
 
 

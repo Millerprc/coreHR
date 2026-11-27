@@ -19,6 +19,7 @@ from decimal import Decimal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import func, or_, select
+from pydantic import ValidationError
 
 from hris.core.errors import ApiError
 from hris.modules.attendance.extended_service import ExtendedAttendanceService
@@ -66,6 +67,8 @@ class LeaveGrantService(ExtendedAttendanceService):
         self,
         payload: LeaveGrantRuleCreate,
     ) -> LeaveGrantRule:
+        # Serialize version-family allocation with draft code edits.
+        await self._lock_leave_edit_dependencies(editing=True)
         leave_type = await self._session.get(LeaveType, payload.leave_type_id)
         if leave_type is None:
             raise ApiError(
@@ -136,6 +139,8 @@ class LeaveGrantService(ExtendedAttendanceService):
         rule_id: UUID,
         payload: LeaveGrantRuleUpdate,
     ) -> LeaveGrantRule:
+        # EDIT-UNUSED-20261126: published rules stay immutable, even with no consumers.
+        await self._lock_leave_edit_dependencies(editing=True)
         rule = await self._session.get(LeaveGrantRule, rule_id, with_for_update=True)
         if rule is None:
             raise ApiError(
@@ -150,6 +155,22 @@ class LeaveGrantService(ExtendedAttendanceService):
                 message="只有草稿状态的发假额度规则可以修改",
             )
         changes = payload.model_dump(exclude_unset=True)
+        merged = {field: getattr(rule, field) for field in LeaveGrantRuleCreate.model_fields}
+        merged.update(changes)
+        try:
+            LeaveGrantRuleCreate.model_validate(merged)
+        except ValidationError as exc:
+            raise ApiError(status_code=422, code="LEAVE_GRANT_RULE_INVALID", message="规则字段或起止日期不合法，请检查") from exc
+        if await self._session.get(LeaveType, merged["leave_type_id"]) is None:
+            raise ApiError(status_code=422, code="LEAVE_TYPE_NOT_FOUND", message="假期类型不存在")
+        if changes.get("code", rule.code) != rule.code:
+            if await self._session.scalar(select(LeaveGrantRule.id).where(LeaveGrantRule.code == rule.code, LeaveGrantRule.id != rule_id).limit(1)):
+                raise ApiError(status_code=409, code="LEAVE_GRANT_RULE_VERSION_CODE_LOCKED", message="已有其他版本，不能修改系列编号")
+            if await self._session.scalar(select(LeaveGrantRule.id).where(LeaveGrantRule.code == changes["code"]).limit(1)):
+                raise ApiError(status_code=409, code="LEAVE_GRANT_RULE_CODE_EXISTS", message="发假规则编号已存在")
+        if any(field != "name" and getattr(rule, field) != value for field, value in changes.items()):
+            if await self._session.scalar(select(LeaveGrantItem.id).where(LeaveGrantItem.rule_id == rule_id).limit(1)):
+                raise ApiError(status_code=409, code="LEAVE_GRANT_RULE_IN_USE", message="发假规则已被引用，仅允许修改名称")
         before = {field: str(getattr(rule, field)) for field in changes}
         for field, value in changes.items():
             setattr(rule, field, value)
@@ -165,6 +186,7 @@ class LeaveGrantService(ExtendedAttendanceService):
         return rule
 
     async def activate_leave_grant_rule(self, rule_id: UUID) -> LeaveGrantRule:
+        await self._lock_leave_edit_dependencies()
         rule = await self._session.get(LeaveGrantRule, rule_id, with_for_update=True)
         if rule is None:
             raise ApiError(
@@ -191,6 +213,7 @@ class LeaveGrantService(ExtendedAttendanceService):
         self,
         payload: LeaveGrantBatchCreate,
     ) -> LeaveGrantBatch:
+        await self._lock_leave_edit_dependencies()
         number = await next_number(
             self._session,
             sequence_code="LEAVE_GRANT_BATCH_NUMBER",
@@ -321,6 +344,7 @@ class LeaveGrantService(ExtendedAttendanceService):
 
     async def issue_leave_grant_batch(self, batch_id: UUID) -> LeaveGrantBatch:
         """发放批次：写余额流水并把批次置为已发放。"""
+        await self._lock_leave_edit_dependencies()
         batch = await self._session.get(LeaveGrantBatch, batch_id, with_for_update=True)
         if batch is None:
             raise ApiError(
@@ -408,6 +432,7 @@ class LeaveGrantService(ExtendedAttendanceService):
         batch_id: UUID,
         reason: str,
     ) -> LeaveGrantBatch:
+        await self._lock_leave_edit_dependencies()
         batch = await self._session.get(LeaveGrantBatch, batch_id, with_for_update=True)
         if batch is None:
             raise ApiError(
@@ -451,6 +476,7 @@ class LeaveGrantService(ExtendedAttendanceService):
         Requirement: D-107 —— 规则取值缺失时跳过该规则并记录可读原因，
         绝不按默认值折算。本轮只支持「按人平铺额度、无工龄折算」的规则。
         """
+        await self._lock_leave_edit_dependencies()
         result = AccrualRunResult()
         rules = list(
             (

@@ -88,6 +88,9 @@ class LeaveGrantRuleCreate(BaseModel):
 
 
 class LeaveGrantRuleUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=80)
+    leave_type_id: UUID | None = None
+    effective_from: date | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     effective_to: date | None = None
     entitlement_days: Decimal | None = None

@@ -2,7 +2,7 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import date
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
@@ -13,6 +13,107 @@ from hris.modules.workforce.models import JobCatalogVersion, JobDimensionVersion
 
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_position_taxonomy_ranges_and_atomic_import(business_client: AsyncClient, admin_token: str) -> None:
+    """WFC-POSITION-R20261118: classify manually, preview safely, preserve multiple intervals."""
+    client, headers = business_client, _auth(admin_token)
+    base = {"effective_from": "2026-01-01", "change_reason": "synthetic architecture"}
+    rows = [
+        {"dimension_type": "FAMILY", "code": "GROUP", "name": "集团"},
+        {"dimension_type": "CATEGORY", "code": "PRODUCT", "name": "产品", "parent_dimension_type": "FAMILY", "parent_dimension_code": "GROUP"},
+        {"dimension_type": "SUBCATEGORY", "code": "PLATFORM", "name": "平台型", "parent_dimension_type": "CATEGORY", "parent_dimension_code": "PRODUCT"},
+        {"dimension_type": "DUTY", "code": "EXPERT", "name": "专家"},
+        *[{"dimension_type": "LEVEL", "code": code, "name": code} for code in ("P7", "P8")],
+        *[{"dimension_type": "GRADE", "code": code, "name": name, "sort_order": rank} for code, name, rank in (("LOW", "低", 1), ("MID", "中", 2), ("HIGH", "高", 3))],
+    ]
+    rows = [{**base, **row} for row in rows]
+    endpoint = "/api/v1/workforce/job-dimensions/import"
+    preview = await client.post(endpoint, headers=headers, json={"rows": rows, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {"total": 9, "valid": 9, "errors": [], "committed": False}
+    empty = await client.get("/api/v1/workforce/job-dimensions?effective_at=2026-01-01", headers=headers)
+    assert empty.json()["total"] == 0
+    commit = await client.post(endpoint, headers=headers, json={"rows": rows, "dry_run": False})
+    assert commit.json()["committed"] is True, commit.text
+    bad = await client.post(endpoint, headers=headers, json={"rows": [
+        {**base, "dimension_type": "DUTY", "code": "TEMP", "name": "临时"},
+        {**base, "dimension_type": "CATEGORY", "code": "BAD", "name": "错误", "parent_dimension_type": "DUTY", "parent_dimension_code": "EXPERT"},
+    ], "dry_run": False})
+    assert bad.json()["committed"] is False
+    assert bad.json()["errors"][0]["row"] == 2
+    dimensions = (await client.get("/api/v1/workforce/job-dimensions?effective_at=2026-01-01", headers=headers)).json()["items"]
+    assert not any(item["code"] == "TEMP" for item in dimensions)
+    payload = {**base, "code": "HRIS", "name": "HRIS专家", "duty_code": "EXPERT", "subclass_code": "PLATFORM", "grade_ranges": [
+        {"level_code": "P7", "grade_min_code": "MID", "grade_max_code": "HIGH"},
+        {"level_code": "P8", "grade_min_code": "LOW", "grade_max_code": "MID"},
+    ]}
+    created = await client.post("/api/v1/workforce/jobs", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    assert saved["grade_ranges"] == payload["grade_ranges"]
+    assert (saved["family_code"], saved["category_code"], saved["duty_code"]) == ("GROUP", "PRODUCT", "EXPERT")
+    assert saved["sequence_code"] == ""
+    listed = (await client.get("/api/v1/workforce/jobs?effective_at=2026-01-01", headers=headers)).json()["items"][0]
+    assert listed["grade_ranges"] == saved["grade_ranges"]
+    for ranges in ([{"level_code": "P7", "grade_min_code": "HIGH", "grade_max_code": "LOW"}], [payload["grade_ranges"][0], payload["grade_ranges"][0]]):
+        rejected = await client.post("/api/v1/workforce/jobs", headers=headers, json={**payload, "code": "BAD_JOB", "grade_ranges": ranges})
+        assert rejected.status_code == 422, rejected.text
+    duty = next(item for item in dimensions if item["code"] == "EXPERT")
+    disabled = await client.post(f"/api/v1/workforce/job-dimensions/{duty['id']}/versions", headers=headers, json={
+        "name": "专家", "status": "inactive", "effective_from": "2026-02-01", "change_reason": "test disable",
+    })
+    assert disabled.status_code == 409, disabled.text
+    assert disabled.json()["code"] == "JOB_DIMENSION_REFERENCED"
+    shortened = await client.post(f"/api/v1/workforce/job-dimensions/{duty['id']}/versions", headers=headers, json={
+        "name": "专家", "status": "active", "effective_from": "2026-02-01", "effective_to": "2026-02-28", "change_reason": "test shorten",
+    })
+    assert shortened.status_code == 409, shortened.text
+    family = await client.post("/api/v1/workforce/job-dimensions", headers=headers, json={**base, "dimension_type": "FAMILY", "code": "BU", "name": "BU"})
+    assert family.status_code == 201
+    category = next(item for item in dimensions if item["code"] == "PRODUCT")
+    moved = await client.post(f"/api/v1/workforce/job-dimensions/{category['id']}/versions", headers=headers, json={
+        "name": "产品", "parent_dimension_type": "FAMILY", "parent_dimension_code": "BU", "effective_from": "2026-03-01", "change_reason": "test move",
+    })
+    assert moved.status_code == 201, moved.text
+    historical = (await client.get("/api/v1/workforce/jobs?effective_at=2026-02-01", headers=headers)).json()["items"][0]
+    future = (await client.get("/api/v1/workforce/jobs?effective_at=2026-03-01", headers=headers)).json()["items"][0]
+    assert historical["family_code"] == "GROUP"
+    assert future["family_code"] == "BU"
+    unauthenticated = await client.post(endpoint, json={"rows": rows, "dry_run": False})
+    assert unauthenticated.status_code == 401
+    # Synthetic inactive intermediate grade: endpoints alone cannot validate a continuous interval.
+    gap = await client.post("/api/v1/workforce/job-dimensions", headers=headers, json={
+        **base, "dimension_type": "GRADE", "code": "GAP", "name": "禁用中间项", "sort_order": 2, "status": "inactive",
+    })
+    assert gap.status_code == 409, gap.text
+    assert gap.json()["code"] == "JOB_GRADE_RANK_REFERENCED"
+    legacy_batch = await client.post("/api/v1/governance/import-batches/validate", headers=headers, json={
+        "entity_type": "job_dimension", "source_system": "synthetic", "source_table": "synthetic_grade",
+        "idempotency_key": str(uuid4()), "rows": [{"source_record_id": "legacy-gap", "data": {
+            "dimension_type": "GRADE", "dimension_code": "LEGACY_GAP", "dimension_name": "旧导入插入",
+            "sort_order": 2, "effective_from": "2026-01-01", "status": "active",
+        }}],
+    })
+    assert legacy_batch.status_code == 201, legacy_batch.text
+    legacy_execute = await client.post(f"/api/v1/governance/import-batches/{legacy_batch.json()['id']}/execute", headers=headers, json={"reason": "synthetic legacy guard"})
+    assert legacy_execute.status_code == 200, legacy_execute.text
+    assert legacy_execute.json()["imported_rows"] == 0
+    assert legacy_execute.json()["rejected_rows"] == 1
+    for code, rank, state in (("EXTRA_LOW", 10, "active"), ("GAP", 20, "inactive"), ("EXTRA_HIGH", 30, "active")):
+        extra = await client.post("/api/v1/workforce/job-dimensions", headers=headers, json={
+            **base, "dimension_type": "GRADE", "code": code, "name": code, "sort_order": rank, "status": state,
+        })
+        assert extra.status_code == 201, extra.text
+    moved_grade = await client.post(f"/api/v1/workforce/job-dimensions/{extra.json()['id']}/versions", headers=headers, json={
+        "name": "EXTRA_HIGH", "sort_order": 2, "effective_from": "2026-02-01", "change_reason": "test move rank",
+    })
+    assert moved_grade.status_code == 409, moved_grade.text
+    invalid_interval = await client.post("/api/v1/workforce/jobs", headers=headers, json={
+        **payload, "code": "GAP_JOB", "grade_ranges": [{"level_code": "P7", "grade_min_code": "EXTRA_LOW", "grade_max_code": "EXTRA_HIGH"}],
+    })
+    assert invalid_interval.status_code == 422, invalid_interval.text
+    assert invalid_interval.json()["code"] == "JOB_GRADE_RANGE_INVALID"
 
 
 def _auth(token: str) -> dict[str, str]:

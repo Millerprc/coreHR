@@ -4,21 +4,25 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.errors import ApiError
 from hris.modules.platform.configuration_schemas import (
     DictionaryCreate,
+    DictionaryUpdate,
     DictionaryItemCreate,
     DictionaryItemUpdate,
 )
 from hris.modules.platform.models import DataDictionary, DataDictionaryItem
+from hris.modules.platform.import_models import ImportBatchRow
 from hris.modules.workforce.models import AuditLog
 
 
 class ConfigurationService:
+    # EDIT-UNUSED-20261126: these identifiers are contracts, not ordinary user codes.
+    RESERVED_CODES = {"PERSON_LABEL_LIBRARY", "EMPLOYEE_TYPE"}
     def __init__(
         self,
         session: AsyncSession,
@@ -68,6 +72,35 @@ class ConfigurationService:
                 "is_active": dictionary.is_active,
             },
         )
+        return dictionary
+
+    async def _lock_structure(self) -> None:
+        # EDIT-UNUSED-20261126: import validation takes this lock before reference
+        # reads; execution also conflicts through its ordinary table write locks.
+        await self._session.execute(text("LOCK TABLE data_dictionaries, data_dictionary_items IN SHARE ROW EXCLUSIVE MODE"))
+
+    async def update_dictionary(self, dictionary_id: UUID, payload: DictionaryUpdate) -> DataDictionary:
+        await self._lock_structure()
+        dictionary = await self.get_dictionary(dictionary_id)
+        changes = payload.model_dump(exclude_unset=True)
+        if changes.get("code", dictionary.code) != dictionary.code:
+            children = await self._session.scalar(select(DataDictionaryItem.id).where(DataDictionaryItem.dictionary_id == dictionary.id).limit(1))
+            imported = await self._session.scalar(select(ImportBatchRow.id).where(or_(ImportBatchRow.target_id == dictionary.id, ImportBatchRow.payload["dictionary_code"].as_string() == dictionary.code)).limit(1))
+            if dictionary.source != "manual" or dictionary.code in self.RESERVED_CODES or children or imported:
+                raise ApiError(status_code=409, code="DICTIONARY_IN_USE", message="系统保留、已有字典项或导入引用的字典不能改编号，可修改名称说明")
+            if changes["code"] in self.RESERVED_CODES:
+                raise ApiError(status_code=409, code="DICTIONARY_RESERVED", message="不能将字典改为系统保留编号")
+        before = {key: getattr(dictionary, key) for key in ("code", "name", "english_name", "description")}
+        try:
+            async with self._session.begin_nested():
+                for key, value in changes.items():
+                    setattr(dictionary, key, value)
+                await self._session.flush()
+        except IntegrityError as exc:
+            raise ApiError(status_code=409, code="DICTIONARY_CODE_CONFLICT", message="数据字典代码已存在") from exc
+        await self._audit(action="configuration.dictionary.update", object_type="data_dictionary", object_id=dictionary.id,
+            reason="直接编辑（系统记录）", before=before, after={key: getattr(dictionary, key) for key in before})
+        await self._session.refresh(dictionary)
         return dictionary
 
     async def get_dictionary(self, dictionary_id: UUID) -> DataDictionary:
@@ -121,6 +154,8 @@ class ConfigurationService:
         dictionary_id: UUID,
         payload: DictionaryItemCreate,
     ) -> DataDictionaryItem:
+        # EDIT-UNUSED-20261126: lock before reading the parent's current level.
+        await self._lock_structure()
         dictionary = await self.get_dictionary(dictionary_id)
         if not dictionary.is_active:
             raise ApiError(
@@ -181,9 +216,25 @@ class ConfigurationService:
         item_id: UUID,
         payload: DictionaryItemUpdate,
     ) -> DataDictionaryItem:
+        await self._lock_structure()
         item = await self._get_item(item_id)
         before = self._item_audit_payload(item)
         changes = payload.model_dump(exclude_unset=True)
+
+        if changes.get("parent_item_id") is not None:
+            await self._reject_cycle(item.id, await self._valid_parent(item.dictionary_id, changes["parent_item_id"]))
+        structural = any(key in changes and changes[key] != getattr(item, key) for key in ("code", "parent_item_id", "sort_order"))
+        if structural:
+            dictionary = await self.get_dictionary(item.dictionary_id)
+            child = await self._session.scalar(select(DataDictionaryItem.id).where(DataDictionaryItem.parent_item_id == item.id).limit(1))
+            imported = await self._session.scalar(select(ImportBatchRow.id).where(or_(ImportBatchRow.target_id == item.id,
+                (ImportBatchRow.payload["dictionary_code"].as_string() == dictionary.code) & or_(ImportBatchRow.payload["code"].as_string() == item.code, ImportBatchRow.payload["parent_item_code"].as_string() == item.code))).limit(1))
+            if dictionary.source != "manual" or dictionary.code in self.RESERVED_CODES or child or imported:
+                raise ApiError(status_code=409, code="DICTIONARY_ITEM_IN_USE", message="系统保留或已引用字典项仅允许修改名称和说明，不能改编号、父级或排序")
+        if "code" in changes and changes["code"] != item.code:
+            duplicate = await self._session.scalar(select(DataDictionaryItem.id).where(DataDictionaryItem.dictionary_id == item.dictionary_id, DataDictionaryItem.code == changes["code"]).limit(1))
+            if duplicate:
+                raise ApiError(status_code=409, code="DICTIONARY_ITEM_CODE_CONFLICT", message="字典项代码已存在")
 
         previous_level = item.level
         if "parent_item_id" in changes:
@@ -201,7 +252,7 @@ class ConfigurationService:
             if level_delta:
                 await self._shift_descendant_levels(item.id, level_delta)
 
-        for field in ("name", "english_name", "sort_order", "description"):
+        for field in ("code", "name", "english_name", "sort_order", "description"):
             if field in changes:
                 setattr(item, field, changes[field])
 
@@ -329,6 +380,8 @@ class ConfigurationService:
             "parent_item_id": str(item.parent_item_id) if item.parent_item_id else None,
             "code": item.code,
             "name": item.name,
+            "english_name": item.english_name,
+            "description": item.description,
             "sort_order": item.sort_order,
             "level": item.level,
             "is_active": item.is_active,

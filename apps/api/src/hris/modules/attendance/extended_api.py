@@ -1000,6 +1000,22 @@ async def create_flexible_window(
     )
 
 
+# EDIT-UNUSED-20261126: reuse validated full-form contracts, preserve statuses and audit in service.
+@router.patch("/schedule-types/{item_id}", response_model=ScheduleTypeResponse)
+async def edit_schedule_type(item_id: UUID, payload: ScheduleTypeCreate, request: Request, db: DbSession, user: AdminUser):
+    return await schedule_service(db, user, request).update_master("type", item_id, payload)
+
+
+@router.patch("/shift-cycles/{item_id}", response_model=ShiftCycleResponse)
+async def edit_shift_cycle(item_id: UUID, payload: ShiftCycleCreate, request: Request, db: DbSession, user: AdminUser):
+    return await schedule_service(db, user, request).update_master("cycle", item_id, payload)
+
+
+@router.patch("/flexible-windows/{item_id}", response_model=FlexibleWindowResponse)
+async def edit_flexible_window(item_id: UUID, payload: FlexibleWindowCreate, request: Request, db: DbSession, user: AdminUser):
+    return await schedule_service(db, user, request).update_master("window", item_id, payload)
+
+
 @router.post("/schedules/draft", response_model=ScheduleDraftResult, status_code=201)
 async def generate_schedule_drafts(
     payload: ScheduleDraftCreate,

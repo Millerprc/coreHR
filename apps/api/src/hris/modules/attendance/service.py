@@ -5,11 +5,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.errors import ApiError
-from hris.modules.attendance.models import AttendanceRuleSet
+from hris.modules.attendance.models import AttendanceRuleSet, Shift
 from hris.modules.attendance.schemas import (
     AttendanceRuleSetCreate,
     AttendanceRuleSetUpdate,
@@ -110,12 +110,24 @@ class AttendanceService:
         rule_set_id: UUID,
         payload: AttendanceRuleSetUpdate,
     ) -> AttendanceRuleSet:
+        # EDIT-UNUSED-20261126: lock reference writers; draft edits never rename a version family.
+        await self._session.execute(text("LOCK TABLE attendance_rule_sets, shifts IN SHARE ROW EXCLUSIVE MODE"))
         rule_set = await self._session.get(AttendanceRuleSet, rule_set_id, with_for_update=True)
         if rule_set is None:
             raise ApiError(status_code=404, code="RULE_SET_NOT_FOUND", message="attendance rule set not found")
         if rule_set.status != "draft":
             raise ApiError(status_code=409, code="RULE_SET_NOT_DRAFT", message="only draft rule sets can be edited")
         changes = payload.model_dump(exclude_unset=True)
+        if any(value is None and field != "effective_to" for field, value in changes.items()):
+            raise ApiError(status_code=422, code="RULE_SET_FIELD_REQUIRED", message="规则必填字段不能清空")
+        if changes.get("code", rule_set.code) != rule_set.code:
+            if await self._session.scalar(select(AttendanceRuleSet.id).where(AttendanceRuleSet.code == rule_set.code, AttendanceRuleSet.id != rule_set_id).limit(1)):
+                raise ApiError(status_code=409, code="RULE_SET_VERSION_CODE_LOCKED", message="已有其他版本，不能修改系列编号")
+            if await self._session.scalar(select(AttendanceRuleSet.id).where(AttendanceRuleSet.code == changes["code"]).limit(1)):
+                raise ApiError(status_code=409, code="ATTENDANCE_RULE_SET_CODE_EXISTS", message="考勤规则集代码已存在")
+        if any(field != "name" and getattr(rule_set, field) != value for field, value in changes.items()):
+            if await self._session.scalar(select(Shift.id).where(Shift.rule_set_id == rule_set_id).limit(1)):
+                raise ApiError(status_code=409, code="RULE_SET_IN_USE", message="规则已被班次引用，仅允许修改名称")
         effective_from = changes.get("effective_from", rule_set.effective_from)
         effective_to = changes.get("effective_to", rule_set.effective_to)
         if effective_to is not None and effective_to < effective_from:
@@ -138,6 +150,8 @@ class AttendanceService:
         rule_set_id: UUID,
         payload: AttendanceRuleSetVersionCreate,
     ) -> AttendanceRuleSet:
+        # Serialize code-family reads with draft renames and other version creators.
+        await self._session.execute(text("LOCK TABLE attendance_rule_sets IN SHARE ROW EXCLUSIVE MODE"))
         source = await self.get_rule_set(rule_set_id)
         next_version = (
             await self._session.scalar(
@@ -165,6 +179,8 @@ class AttendanceService:
         return version
 
     async def publish_rule_set(self, rule_set_id: UUID) -> AttendanceRuleSet:
+        # EDIT-UNUSED-20261126: table before row, matching draft edits/version creation.
+        await self._session.execute(text("LOCK TABLE attendance_rule_sets IN SHARE ROW EXCLUSIVE MODE"))
         rule_set = await self._session.get(AttendanceRuleSet, rule_set_id, with_for_update=True)
         if rule_set is None:
             raise ApiError(status_code=404, code="RULE_SET_NOT_FOUND", message="attendance rule set not found")
