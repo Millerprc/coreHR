@@ -8,7 +8,13 @@ afterEach(() => vi.restoreAllMocks())
 
 describe("OrganizationExcelImport", () => {
   it("downloads a real template blob with authentication", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(new Blob(["PK synthetic"])))
+    // 响应体用**字符串**而不是 Blob 构造：
+    // vitest 的 jsdom 环境把 jsdom 的 Blob 装进 globalThis，而 jsdom 的 Blob 没有
+    // `stream()`；undici 的 Response 构造会调用 `body.stream()`。
+    // Node 24 的 undici 恰好能绕过，Node 22（CI 用的版本）不行 ——
+    // 那台机器上会抛 `TypeError: object.stream is not a function`。
+    // 用字符串构造响应体，两个 Node 版本行为一致。
+    const fetchMock = vi.fn().mockResolvedValue(new Response("PK synthetic"))
     vi.stubGlobal("fetch", fetchMock)
     const create = vi.fn().mockReturnValue("blob:synthetic-template")
     const revoke = vi.fn()
@@ -21,7 +27,11 @@ describe("OrganizationExcelImport", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/organization-excel/template", {
       headers: { Authorization: "Bearer synthetic-token" },
     })
-    expect(create).toHaveBeenCalledWith(expect.any(Blob))
+    expect(create).toHaveBeenCalledTimes(1)
+    // 不断言 Blob 的构造器身份：response.blob() 返回的可能是 undici 的 Blob，
+    // 而测试环境里的全局 Blob 是 jsdom 的，两者 `instanceof` 不成立。
+    const [blob] = create.mock.calls[0] as [Blob]
+    expect(blob.size).toBeGreaterThan(0)
     expect(revoke).toHaveBeenCalledWith("blob:synthetic-template")
   })
 
