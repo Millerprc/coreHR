@@ -1,5 +1,7 @@
 # WFC-POSITION-F001 职位管理
 
+> 2026-11-18权威更新：本文保留2026-10-24实现与原型验收记录。四维混合维护、职位单一职级/职等、独立职类等旧规则已由[F002 职位分类与多职级区间](./WFC-POSITION-F002-position-classification-and-ranges.md)替代；新开发、验收和迁移以F002及总体PRD §5.3.1为准，不再据本文旧规则新增功能。
+
 > 模块：WFC / Workforce Core
 > 能力域：WFC-POSITION / 职位与职务维度管理
 > 状态：`DRAFT`

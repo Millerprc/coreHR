@@ -1,5 +1,7 @@
 # 企业输入包04：职务体系与职务目录
 
+> 2026-11-18：以下四维单值格式属于兼容输入，不是新职位体系设计。新体系采用独立职务、三级分类及多职级区间，见[F002](../requirements/WFC-workforce-core/WFC-position/WFC-POSITION-F002-position-classification-and-ranges.md)。历史CSV继续保留，不自动把旧CLASS猜测映射到新分类。
+
 > 状态：`MIGRATION_INPUT / REMODEL_MAPPING_PENDING`
 > 输入顺序：第1项
 > 数据安全：只含职务和配置代码，不填写人员姓名、工号或任职人员
