@@ -73,11 +73,27 @@ const LICENSE_MARKER = "Sustainable Use License v1.0";
 /** 在文件前 N 行内查找。 */
 const HEADER_SCAN_LINES = 10;
 
+/**
+ * 扫描过程中读不出来的路径。
+ * 为什么要有它：``walk()`` 过去对 readdir/stat 失败一律静默跳过，
+ * 于是「没扫到」和「扫到了且合规」在报告里长得一模一样 ——
+ * 守卫会**假绿**：少扫的文件根本没被检查，结论仍然是「0 处违规」。
+ * 2026-11-27 实测过一次：本地跑出 379 个文件 0 违规，
+ * 同一份代码在 CI 的干净检出上跑出 405 个文件、3 个缺声明。
+ * 扫描不完整就必须显式失败，不能只报结论。
+ */
+const SCAN_ERRORS = [];
+
 function walk(dir, acc = []) {
   let entries;
   try {
     entries = readdirSync(dir);
-  } catch {
+  } catch (error) {
+    // 目录在扫描过程中消失（构建产物被清理）是正常竞态，不算失败；
+    // 其他错误（权限、占用、类型不对）必须记下来。
+    if (error?.code !== "ENOENT") {
+      SCAN_ERRORS.push(`${dir}（${error?.code ?? error?.message ?? "未知错误"}）`);
+    }
     return acc;
   }
   for (const entry of entries) {
@@ -85,7 +101,10 @@ function walk(dir, acc = []) {
     let st;
     try {
       st = statSync(full);
-    } catch {
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        SCAN_ERRORS.push(`${full}（${error?.code ?? error?.message ?? "未知错误"}）`);
+      }
       continue;
     }
     if (st.isDirectory()) {
@@ -156,6 +175,19 @@ function findFiles() {
 
 const failures = [];
 const files = findFiles();
+
+if (SCAN_ERRORS.length > 0) {
+  console.error("✗ 许可证声明守卫未通过\n");
+  console.error(
+    `扫描过程中有 ${SCAN_ERRORS.length} 个路径读不出来，扫描结果不完整：`,
+  );
+  console.error(SCAN_ERRORS.map((item) => `  ${item}`).join("\n"));
+  console.error(
+    "\n扫描不完整时的「0 处违规」是**假绿**——没被扫到的文件根本没被检查。",
+  );
+  console.error("请排除占用或权限问题后重跑；这属于环境问题，不是代码问题。");
+  process.exit(1);
+}
 
 if (files.length === 0) {
   console.error("✗ 许可证声明守卫未通过\n");

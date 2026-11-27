@@ -1,3 +1,6 @@
+# Copyright (c) 2026 coreHR 项目贡献者
+# 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+
 """EDIT-UNUSED-20261126: code correction is guarded, descriptive edits remain available."""
 from datetime import date
 from uuid import uuid4
