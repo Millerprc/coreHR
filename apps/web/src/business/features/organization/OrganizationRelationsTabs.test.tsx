@@ -75,6 +75,19 @@ function installApiMock() {
 
 
 describe("OrganizationRelationsTabs", () => {
+  it("sends direct cost center corrections with the concurrency version and no reason", async () => {
+    const fetchMock = installApiMock()
+    render(<OrganizationRelationsTabs token="synthetic-token" organizationId={organizationId} effectiveAt="2026-08-09" canAdmin organizations={[]} />)
+    fireEvent.click(await screen.findByRole("tab", { name: "成本分摊" }))
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = screen.getByRole("dialog")
+    fireEvent.change(within(dialog).getByLabelText("成本中心代码"), { target: { value: "CC-EDITED" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: /保\s*存/ }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(`/api/v1/cost-centers/${costCenterId}`, expect.objectContaining({ method: "PATCH", body: expect.stringContaining('"expected_version":1') })))
+    // API mock deliberately rejects unknown PATCH; unsaved input must remain available.
+    expect(within(dialog).getByLabelText("成本中心代码")).toHaveValue("CC-EDITED")
+    expect(within(dialog).queryByText("变更原因")).not.toBeInTheDocument()
+  })
   beforeEach(() => vi.restoreAllMocks())
 
   it("blocks cost-allocation submission until the total is exactly 100 percent", async () => {

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-import { Alert, Button, Drawer, Form, Input, InputNumber, Select, Space, Table, Tag, Typography } from "antd"
+import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
 import { attendanceApi } from "./api"
@@ -71,6 +71,8 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [batchForm] = Form.useForm<GrantBatchValues>()
+  const [editingRule, setEditingRule] = useState<LeaveGrantRule | null>(null)
+  const [ruleForm] = Form.useForm()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -94,6 +96,24 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
   }, [token])
 
   useEffect(() => { void load() }, [load])
+
+  // EDIT-UNUSED-20261126: only draft rule rows expose direct editing; activation remains protected by API.
+  async function saveRule(values: Record<string, unknown>): Promise<void> {
+    if (!editingRule) return
+    setSaving(true)
+    setError(null)
+    try {
+      const body = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value === "" ? null : value]))
+      await attendanceApi.updateLeaveGrantRule(token, editingRule.id, body)
+      setEditingRule(null)
+      setNotice("发假额度规则草稿已保存。")
+      await load()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "发假规则保存失败")
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const employmentOptions = useMemo(
     () => employments.map((item) => ({
@@ -277,8 +297,31 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
           render: (_value, row) => `${row.effective_from} ~ ${row.effective_to ?? "长期"}`,
         },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : value === "draft" ? "gold" : "default"}>{value === "active" ? "已生效" : value === "draft" ? "草稿" : value}</Tag> },
+        { title: "操作", width: 80, render: (_value, row) => canAdmin && row.status === "draft" ? <Button type="link" onClick={() => { ruleForm.resetFields(); ruleForm.setFieldsValue(row); setEditingRule(row) }}>编辑</Button> : null },
       ]}
     />
+
+    {/* EDIT-UNUSED-20261126: publication conflicts stay in the editor without losing entered values. */}
+    <Modal title="编辑发假额度规则草稿" open={Boolean(editingRule)} width={720} okText="保存草稿" confirmLoading={saving} closable={!saving} keyboard={!saving} mask={{ closable: !saving }} cancelButtonProps={{ disabled: saving }} onOk={() => ruleForm.submit()} onCancel={() => { if (!saving) setEditingRule(null) }}>
+      {error && <Alert type="error" showIcon title={error} />}
+      <Alert type="info" title="已发布规则不可直接修改；已有关联版本的系列编号不可改。空规则字段仍表示待配置。" />
+      <Form form={ruleForm} layout="vertical" onFinish={(values) => void saveRule(values)}>
+        <Form.Item name="code" label="编号" rules={[{ required: true }]}><Input /></Form.Item>
+        <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input /></Form.Item>
+        <Form.Item name="leave_type_id" label="假期类型" rules={[{ required: true }]}><Select options={leaveTypeOptions} /></Form.Item>
+        <Form.Item name="effective_from" label="生效日期" rules={[{ required: true }]}><Input type="date" /></Form.Item>
+        <Form.Item name="effective_to" label="生效截止日期"><Input type="date" /></Form.Item>
+        {([
+          ["entitlement_days", "额度天数"], ["seniority_min_years", "工龄下限"], ["seniority_max_years", "工龄上限"],
+          ["cap_days", "封顶天数"], ["carryover_cap_days", "结转上限"],
+        ] as const).map(([name, label]) => <Form.Item key={name} name={name} label={label}><InputNumber min={0} /></Form.Item>)}
+        {([
+          ["proration_method", "折算方式"], ["accrual_frequency", "计提频率"], ["reset_policy", "清零策略"], ["termination_policy", "离职处理"],
+        ] as const).map(([name, label]) => <Form.Item key={name} name={name} label={label}><Input maxLength={30} /></Form.Item>)}
+        <Form.Item name="valid_from" label="额度有效开始日期"><Input type="date" /></Form.Item>
+        <Form.Item name="valid_to" label="额度有效结束日期"><Input type="date" /></Form.Item>
+      </Form>
+    </Modal>
 
     <Drawer
       title={detail ? `发假批次 ${detail.batch_number}` : "新建发放批次"}

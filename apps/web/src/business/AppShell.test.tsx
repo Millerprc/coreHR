@@ -107,6 +107,27 @@ describe("AppShell navigation", () => {
     expect(window.location.hash).toBe("#people")
   })
 
+  // Requirement: WFC-POSITION-R20261118 — 职位管理员可维护职位资料，但不能借入口读取通用字典。
+  it("opens position basic data without granting general dictionary access", async () => {
+    render(<AppShell token="synthetic-token"
+      user={{ ...administrator, permissions: ["WORKFORCE_ADMIN"] }}
+      onSignedOut={() => undefined} />)
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "基础资料" }))
+    expect(await screen.findByRole("tab", { name: "职位基础资料" })).toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "通用字典" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "组织管理基础资料" })).not.toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/configuration/dictionaries"))).toBe(false)
+  })
+
+  it("does not load basic data for an unauthorized direct hash", async () => {
+    window.location.hash = "#configuration"
+    render(<AppShell token="synthetic-token"
+      user={{ ...administrator, permissions: [] }} onSignedOut={() => undefined} />)
+    expect(await screen.findByText("无权访问基础资料")).toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => /job-dimensions|configuration\/dictionaries|organization-types/.test(String(url)))).toBe(false)
+  })
+
   // Requirement: D-108 — 未授权时被锁模块仍然可见：菜单保留入口 + 锁标，
   // 进入后显示授权说明面板而不是空白页或假表单。
   it("keeps license managed workspaces visible with a lock marker and an explanation panel", async () => {

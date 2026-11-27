@@ -1,10 +1,12 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { OrganizationExcelImport } from "./OrganizationExcelImport"
 import {
   Alert,
   Button,
   Descriptions,
+  Drawer,
   Empty,
   Input,
   Popconfirm,
@@ -20,10 +22,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { ApiClientError } from "../../client"
 import { EffectiveDatePicker } from "../../components/EffectiveDatePicker"
-import { organizationDetailUrl } from "../../navigation"
 import { command, organizationApi } from "./api"
+import { OrganizationDetailWorkspace } from "./OrganizationDetailWorkspace"
 import { OrganizationRelationsTabs } from "./OrganizationRelationsTabs"
 import { OrganizationTree } from "./OrganizationTree"
+import { OrganizationMoveModal } from "./OrganizationMoveModal"
 import { OrganizationVersionDrawer } from "./OrganizationVersionDrawer"
 import { localDate, treeAsOf, viewDateText } from "./view-date"
 import type {
@@ -84,12 +87,16 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
   const [error, setError] = useState<string | null>(null)
   const [forbidden, setForbidden] = useState(false)
   const [editorMode, setEditorMode] = useState<"create" | "version" | null>(null)
+  const [viewingDetail, setViewingDetail] = useState<{ id: string; effectiveAt: string } | null>(null)
+  const [moving, setMoving] = useState<{ source: OrganizationTreeNode; target: OrganizationTreeNode } | null>(null)
+  const [moveNotice, setMoveNotice] = useState<string | null>(null)
   // Requirement: ORG-PROT-001 — 部门管理宿主页默认提供列表，并保留组织架构树上下文。
   const [activeView, setActiveView] = useState<"list" | "tree">("list")
   const [searchText, setSearchText] = useState("")
   const [typeFilter, setTypeFilter] = useState<string>()
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const detailRequestSequence = useRef(0)
+  const sorting = useRef(false)
 
   const organizationOptions = useMemo(() => flattenTree(tree), [tree])
   const typeNames = useMemo(
@@ -176,6 +183,7 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
   }, [])
 
   const changeEffectiveAt = useCallback((value: string) => {
+    if (sorting.current) return
     detailRequestSequence.current += 1
     setDetail(null)
     setEffectiveAt(value)
@@ -237,6 +245,26 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
     }
   }
 
+  async function reorderSiblings(parentId: string, ids: string[]): Promise<void> {
+    if (!canAdmin || !viewingCurrent || sorting.current || saving || moving) return
+    sorting.current = true
+    setSaving(true)
+    setError(null)
+    setMoveNotice(null)
+    try {
+      // ORG-SORT-20261119：服务端成功后再刷新，失败不让用户看到未保存的排序。
+      await organizationApi.reorderSiblings(token, parentId, ids)
+      setMoveNotice("部门排序已保存")
+      await loadBase()
+      setDetailRefreshKey((value) => value + 1)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "排序保存失败，请刷新后重试")
+    } finally {
+      sorting.current = false
+      setSaving(false)
+    }
+  }
+
   if (forbidden) {
     return (
       <section aria-labelledby="organization-title">
@@ -257,6 +285,7 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
         </div>
         {canAdmin && (
           <Space wrap>
+            <OrganizationExcelImport token={token} onDone={() => void loadBase()} />
             <Button type="primary" onClick={() => setEditorMode("create")}>新建部门</Button>
             <Button
               disabled={activeView !== "tree" || detailLoading || !detail || detail.id !== selectedId}
@@ -266,6 +295,7 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
         )}
       </div>
       {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
+      {moveNotice && <Alert closable={{ onClose: () => setMoveNotice(null) }} type="success" showIcon title={moveNotice} />}
       {loading ? (
         <Skeleton active paragraph={{ rows: 10 }} />
       ) : (
@@ -337,14 +367,10 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                         width: 190,
                         render: (_, item) => (
                           <Space size={0}>
-                            {/* Requirement: ORG-PROT-002 — 列表查看在新标签页打开已确认的组织详情。 */}
+                            {/* Requirement: 2026-11-18 — 查看详情改为当前页侧窗，沿用当前会话且保留列表筛选上下文。 */}
                             <Button
                               type="link"
-                              onClick={() => window.open(
-                                organizationDetailUrl(item.id, effectiveAt),
-                                "_blank",
-                                "noopener,noreferrer",
-                              )}
+                              onClick={() => setViewingDetail({ id: item.id, effectiveAt })}
                             >查看</Button>
                             <Button type="link" onClick={() => {
                               selectOrganization(item.id)
@@ -375,7 +401,14 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                       selectedId={selectedId}
                       onSelect={selectOrganization}
                       label={viewingCurrent ? "当前有效组织树" : `截至 ${effectiveAt} 的组织树`}
+                      onMove={canAdmin && viewingCurrent && !saving && !moving
+                        ? (source, target) => { setMoveNotice(null); setMoving({ source, target }) }
+                        : undefined}
+                      onReorder={canAdmin && viewingCurrent && !saving && !moving ? (parentId, ids) => void reorderSiblings(parentId, ids) : undefined}
                     />
+                    {canAdmin && <Typography.Paragraph type="secondary">
+                      {viewingCurrent ? "拖到同级部门之间可立即排序；拖到部门名称上可调整上级，确认日期和原因后保存。也可通过“添加变更”选择上级部门。" : "历史组织树只读，请回到当前后拖动部门。"}
+                    </Typography.Paragraph>}
                   </aside>
                   <div className="organization-detail-panel">
                     <div className="detail-toolbar">
@@ -451,7 +484,40 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
         />
       )}
 
+      <Drawer
+        title="部门详情"
+        aria-label="部门详情"
+        size="min(1120px, 100vw)"
+        open={viewingDetail !== null}
+        destroyOnHidden
+        onClose={() => {
+          setViewingDetail(null)
+          // 详情抽屉内可能已维护组织版本；关闭后刷新列表，保留搜索条件与查看时点。
+          void loadBase()
+          setDetailRefreshKey((current) => current + 1)
+        }}
+      >
+        {viewingDetail && (
+          <OrganizationDetailWorkspace
+            key={viewingDetail.id}
+            token={token}
+            canAdmin={canAdmin}
+            organizationId={viewingDetail.id}
+            initialEffectiveAt={viewingDetail.effectiveAt}
+          />
+        )}
+      </Drawer>
+
+      {/* Requirement: ORG-DRAG-20261118 — 不乐观搬移节点；确认成功后重新读取当前树。 */}
+      {moving && <OrganizationMoveModal token={token} source={moving.source} target={moving.target}
+        onCancel={() => setMoving(null)}
+        onDone={(date) => {
+          setMoving(null)
+          setMoveNotice(date > localDate() ? `上级调整已安排于 ${date} 生效，当前组织树暂不变化` : "上级部门已调整")
+          void loadBase().then(() => setDetailRefreshKey((value) => value + 1))
+        }} />}
       <OrganizationVersionDrawer
+        token={token}
         open={editorMode !== null}
         mode={editorMode ?? "create"}
         current={detail}

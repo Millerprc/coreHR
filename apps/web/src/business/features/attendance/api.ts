@@ -109,6 +109,9 @@ export interface AttendanceCalculationTask {
 
 
 export const attendanceApi = {
+  updateRuleSet: (token: string, id: string, body: unknown) => apiRequest(`/api/v1/attendance/rule-sets/${id}`, token, { method: "PATCH", body }),
+  editScheduleMaster: (token: string, resource: "schedule-types" | "shift-cycles" | "flexible-windows", id: string, body: unknown) =>
+    apiRequest(`/api/v1/attendance/${resource}/${id}`, token, { method: "PATCH", body }),
   periodFreezes: (token: string) => apiRequest<AttendancePage<AttendancePeriodFreeze>>("/api/v1/attendance/period-freezes?limit=200&offset=0", token),
   createPeriodFreeze: (token: string, body: unknown) => apiRequest<AttendancePeriodFreeze>("/api/v1/attendance/period-freezes", token, { method: "POST", body }),
   releasePeriodFreeze: (token: string, id: string, body: unknown) => apiRequest<AttendancePeriodFreeze>(`/api/v1/attendance/period-freezes/${id}/release`, token, { method: "POST", body }),

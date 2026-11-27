@@ -39,6 +39,7 @@ describe("OrganizationDetailWorkspace", () => {
           legal_entity_ids: [legalEntityId],
           legal_entity_version: 1,
           leader_person_ids: [],
+          hrg_person_ids: ["person-hrg"],
           leader_version: 1,
           bp_membership_ids: [],
         })
@@ -58,6 +59,8 @@ describe("OrganizationDetailWorkspace", () => {
           effective_from: "2026-04-01",
           effective_to: null,
           version: 2,
+          aggregate_version: 5,
+          edit_token: "synthetic-snapshot",
           planned_events: [],
         })
       }
@@ -91,8 +94,103 @@ describe("OrganizationDetailWorkspace", () => {
           total: 1,
         })
       }
+      if (path.includes("/workforce/persons")) return Response.json({ items: [{ id: "person-hrg", display_name: "合成HRG", employee_number: "000001" }], total: 1 })
       return Response.json({}, { status: 404 })
     }))
+  })
+
+  it("edits current fields in place and keeps values after a failed atomic save", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/corrections")) return Response.json({ message: "版本冲突" }, { status: 409 })
+      return originalFetch(input, init)
+    }))
+    render(<OrganizationDetailWorkspace token="synthetic-token" canAdmin organizationId={organizationId} initialEffectiveAt={null} />)
+    fireEvent.click(await screen.findByRole("button", { name: /编\s*辑/ }))
+    expect(await screen.findByRole("form", { name: "组织原位表单" })).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(screen.getByLabelText("生效日期")).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("部门名称"), { target: { value: "更正名称" } })
+    expect(screen.queryByLabelText("修改原因")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("变更原因")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "保 存" }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).endsWith("/corrections"))).toBe(true))
+    expect(screen.getByLabelText("部门名称")).toHaveValue("更正名称")
+    const call = vi.mocked(fetch).mock.calls.find(([path]) => String(path).endsWith("/corrections"))!
+    expect(JSON.parse(String(call[1]?.body)).command).not.toHaveProperty("change_reason")
+    expect(JSON.parse(String(call[1]?.body))).toMatchObject({
+      name: "更正名称", legal_entity_ids: [legalEntityId], leader_person_ids: [], hrg_person_ids: ["person-hrg"],
+      edit_token: "synthetic-snapshot", target_version: 2, command: { expected_version: 5 },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }))
+    expect(await screen.findByRole("heading", { name: "能效BG" })).toBeInTheDocument()
+    expect(screen.queryByRole("form")).not.toBeInTheDocument()
+  })
+
+  it("requires a user reason when scheduling a change", async () => {
+    render(<OrganizationDetailWorkspace token="synthetic-token" canAdmin organizationId={organizationId} initialEffectiveAt={null} />)
+    fireEvent.click(await screen.findByRole("button", { name: "添加变更" }))
+    await screen.findByLabelText("变更原因")
+    fireEvent.change(screen.getByLabelText("生效日期"), { target: { value: "2099-01-01" } })
+    fireEvent.click(screen.getByRole("button", { name: "保 存" }))
+    await waitFor(() => expect(screen.getByLabelText("变更原因")).toHaveAttribute("aria-invalid", "true"))
+    expect(vi.mocked(fetch).mock.calls.some(([path, init]) => String(path).endsWith("/versions") && init?.method === "POST")).toBe(false)
+    fireEvent.change(screen.getByLabelText("变更原因"), { target: { value: "调整组织职责" } })
+    fireEvent.click(screen.getByRole("button", { name: "保 存" }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path, init]) => String(path).endsWith("/versions") && init?.method === "POST")).toBe(true))
+    const call = vi.mocked(fetch).mock.calls.find(([path, init]) => String(path).endsWith("/versions") && init?.method === "POST")!
+    expect(JSON.parse(String(call[1]?.body)).command.change_reason).toBe("调整组织职责")
+    expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty("hrg_person_ids")
+  })
+
+  it("does not offer editing for a historical timepoint", async () => {
+    render(<OrganizationDetailWorkspace token="synthetic-token" canAdmin organizationId={organizationId} initialEffectiveAt="2020-01-01" />)
+    await screen.findByRole("heading", { name: "能效BG" })
+    expect(screen.queryByRole("button", { name: /编\s*辑/ })).not.toBeInTheDocument()
+  })
+
+  it("edits a future event in place and requires a reason to revoke it", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    const event = {
+      id: "future-event", organization_id: organizationId, event_type: "VERSION_CHANGE",
+      effective_date: "2099-01-01", status: "planned", expected_version: 4,
+      payload: { name: "待生效名称", organization_type_id: "31000000-0000-0000-0000-000000000002",
+        parent_organization_id: null, country_code: "CN", status: "active",
+        legal_entity_ids: [], leader_person_ids: [], hrg_person_ids: [] },
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.includes("/events?")) return Response.json({ items: [event], total: 1 })
+      if (path.includes(`/organizations/${organizationId}?effective_at=`)) {
+        const response = await originalFetch(input, init)
+        return Response.json({ ...await response.json(), planned_events: [event] })
+      }
+      if (path.includes("/organizations/tree?as_of=2099")) return Response.json({ message: "不支持未来组织树" }, { status: 422 })
+      if (path.endsWith("/organization-events/future-event")) return Response.json(event)
+      if (path.endsWith("/future-event/cancel")) return Response.json({ ...event, status: "cancelled" })
+      return originalFetch(input, init)
+    }))
+    render(<OrganizationDetailWorkspace token="synthetic-token" canAdmin organizationId={organizationId} initialEffectiveAt="2099-01-01" />)
+    fireEvent.click(await screen.findByRole("tab", { name: "变更记录" }))
+    fireEvent.click(await screen.findByRole("button", { name: /编\s*辑/ }))
+    expect(await screen.findByLabelText("部门名称")).toHaveValue("待生效名称")
+    expect(screen.getByLabelText("生效日期")).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("部门名称"), { target: { value: "修正未来名称" } })
+    expect(screen.queryByLabelText("变更原因")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "保 存" }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path, init]) => String(path).endsWith("/future-event") && init?.method === "PATCH")).toBe(true))
+    const edited = vi.mocked(fetch).mock.calls.find(([path, init]) => String(path).endsWith("/future-event") && init?.method === "PATCH")!
+    expect(JSON.parse(String(edited[1]?.body)).command).not.toHaveProperty("change_reason")
+    await screen.findByRole("tab", { name: "变更记录" })
+    fireEvent.click(screen.getByRole("tab", { name: "变更记录" }))
+    fireEvent.click(await screen.findByRole("button", { name: /撤\s*销/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "确认撤销" }))
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).endsWith("/cancel"))).toBe(false)
+    fireEvent.change(screen.getByLabelText("撤销原因"), { target: { value: "计划撤回" } })
+    fireEvent.click(screen.getByRole("button", { name: "确认撤销" }))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).endsWith("/cancel"))).toBe(true))
+    const cancel = vi.mocked(fetch).mock.calls.find(([path]) => String(path).endsWith("/cancel"))!
+    expect(JSON.parse(String(cancel[1]?.body))).toMatchObject({ expected_version: 5, change_reason: "计划撤回" })
   })
 
   it("shows the approved information page and its change record tab", async () => {

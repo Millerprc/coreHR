@@ -63,7 +63,8 @@ button, input, textarea, select { font: inherit; }
 .business-breadcrumb-group { color: #667085; }
 .user-summary { display: grid; text-align: right; line-height: 1.35; }
 .business-content { padding: 24px; overflow: auto; background: #f5f7fa; }
-.workspace-section { width: min(1560px, 100%); margin: 0 auto; }
+/* 业务列表随窗口铺满侧栏外的内容区；独立详情和表单仍使用各自的阅读宽度。 */
+.workspace-section { width: 100%; }
 
 /* Requirement: ORG-PROT-001 — 部门管理宿主页使用列表/树双视图和统一筛选条。 */
 .organization-view-tabs > .ant-tabs-nav { margin: 0; padding: 0 18px; background: var(--corehr-surface); }

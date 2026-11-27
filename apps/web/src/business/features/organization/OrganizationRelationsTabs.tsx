@@ -96,6 +96,7 @@ export function OrganizationRelationsTabs({
   const [bpType, setBpType] = useState<BpMembership["bp_type"]>("HRBP")
   const [bpOrganizationIds, setBpOrganizationIds] = useState<readonly string[]>([organizationId])
   const [newCostCenterOpen, setNewCostCenterOpen] = useState(false)
+  const [editingCostCenter, setEditingCostCenter] = useState<CostCenter | null>(null)
   const [costCenterForm] = Form.useForm()
   const [currency, setCurrency] = useState("CNY")
   const [annualAmount, setAnnualAmount] = useState("0.0000")
@@ -279,6 +280,17 @@ export function OrganizationRelationsTabs({
       ),
     },
     {
+      key: "hrg",
+      label: "HRG",
+      children: <div className="relation-panel">
+        <Typography.Paragraph>{(relations?.hrg_person_ids ?? []).map((id) => {
+          const person = people.find((item) => item.id === id)
+          return person ? optionLabel(person) : id
+        }).join("、") || "未设置"}</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">HRG独立于部门负责人，最多三人。请在部门详情中编辑或添加变更；此关联不授予系统权限。</Typography.Paragraph>
+      </div>,
+    },
+    {
       key: "bp",
       label: "BP服务",
       children: (
@@ -350,8 +362,15 @@ export function OrganizationRelationsTabs({
         <div className="relation-panel">
           <div className="detail-toolbar">
             <Typography.Paragraph type="secondary">同一生效版本的分摊比例必须精确等于100%。</Typography.Paragraph>
-            {canAdmin && <Button onClick={() => setNewCostCenterOpen(true)}>新建成本中心</Button>}
+            {canAdmin && <Button onClick={() => { setEditingCostCenter(null); costCenterForm.resetFields(); setNewCostCenterOpen(true) }}>新建成本中心</Button>}
           </div>
+          {/* EDIT-UNUSED-20261126: master data corrections do not create allocation events. */}
+          {canAdmin && <Table<CostCenter> size="small" rowKey="id" dataSource={[...costCenters]} pagination={{ pageSize: 10 }} columns={[
+            { title: "成本中心代码", dataIndex: "code" }, { title: "名称", dataIndex: "name" },
+            { title: "操作", render: (_, item) => <Button type="link" onClick={() => {
+              setEditingCostCenter(item); costCenterForm.resetFields(); costCenterForm.setFieldsValue(item); setNewCostCenterOpen(true)
+            }}>编辑</Button> },
+          ]} />}
           <Table
             pagination={false}
             rowKey={(_, index) => String(index)}
@@ -513,20 +532,27 @@ export function OrganizationRelationsTabs({
       {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
       <Tabs items={tabItems} />
       <Modal
-        title="新建成本中心"
+        title={editingCostCenter ? "编辑成本中心" : "新建成本中心"}
         open={newCostCenterOpen}
         okText="保存"
         confirmLoading={saving}
         onOk={() => costCenterForm.submit()}
-        onCancel={() => setNewCostCenterOpen(false)}
+        onCancel={() => !saving && setNewCostCenterOpen(false)}
+        closable={!saving}
+        mask={{ closable: !saving }}
+        keyboard={!saving}
+        cancelButtonProps={{ disabled: saving }}
       >
+        {error && <Alert type="error" showIcon title={error} />}
         <Form
           form={costCenterForm}
           layout="vertical"
           requiredMark={false}
           onFinish={(values) => void write(
-            () => organizationApi.createCostCenter(token, values),
-            "成本中心创建失败",
+            () => editingCostCenter
+              ? organizationApi.editCostCenter(token, editingCostCenter.id, { ...values, country_code: values.country_code || null, effective_to: values.effective_to || null, expected_version: editingCostCenter.version })
+              : organizationApi.createCostCenter(token, { ...values, country_code: values.country_code || null, effective_to: values.effective_to || null }),
+            "成本中心保存失败",
           ).then((saved) => {
             if (!saved) return
             setNewCostCenterOpen(false)
@@ -537,6 +563,7 @@ export function OrganizationRelationsTabs({
           <Form.Item label="成本中心名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item label="国家或地区代码" name="country_code"><Input maxLength={3} /></Form.Item>
           <Form.Item label="生效日期" name="effective_from" initialValue={effectiveAt} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+          <Form.Item label="失效日期" name="effective_to"><Input type="date" /></Form.Item>
         </Form>
       </Modal>
     </div>

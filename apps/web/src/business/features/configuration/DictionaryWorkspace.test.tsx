@@ -19,6 +19,24 @@ const dictionary = {
 
 
 describe("DictionaryWorkspace", () => {
+  it("edits a dictionary definition including an unused code without a reason", async () => {
+    let current = { ...dictionary, code: "CUSTOM" }
+    const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        current = { ...current, ...JSON.parse(String(init.body)) }
+        return Response.json(current)
+      }
+      return String(input).includes("/items") ? Response.json({ items: [], total: 0 }) : Response.json({ items: [current], total: 1 })
+    })
+    vi.stubGlobal("fetch", request)
+    render(<DictionaryWorkspace token="synthetic" canAdmin />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑字典" }))
+    fireEvent.change(screen.getByLabelText("代码"), { target: { value: "CORRECTED" } })
+    fireEvent.change(screen.getByLabelText("中文名称"), { target: { value: "已修改字典" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith(`/api/v1/configuration/dictionaries/${dictionary.id}`, expect.objectContaining({ method: "PATCH", body: expect.stringContaining("CORRECTED") })))
+    expect((await screen.findAllByText("已修改字典")).length).toBeGreaterThan(0)
+  })
   beforeEach(() => vi.restoreAllMocks())
 
   it("loads a dictionary tree and creates a synthetic dictionary item", async () => {

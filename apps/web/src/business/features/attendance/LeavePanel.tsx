@@ -22,6 +22,7 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
   const [leaveTypes, setLeaveTypes] = useState<readonly LeaveType[]>([])
   const [requests, setRequests] = useState<readonly LeaveRequest[]>([])
   const [typeOpen, setTypeOpen] = useState(false)
+  const [editingType, setEditingType] = useState<LeaveType | null>(null)
   const [balanceRuleTarget, setBalanceRuleTarget] = useState<LeaveType | null>(null)
   const [requestOpen, setRequestOpen] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -57,11 +58,16 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
     setError(null)
     try {
       const { balance_mode, ...fields } = values
-      await attendanceApi.createLeaveType(token, {
+      // EDIT-UNUSED-20261126: use the same form; preserve non-exposed rules on edit.
+      const body = {
         ...fields,
-        code: String(values.code).toUpperCase(),
-        rules: { balance_mode: balance_mode ?? "none" },
-      })
+        code: editingType ? String(values.code) : String(values.code).toUpperCase(),
+        rules: editingType && balance_mode === (editingType.rules.balance_mode ?? "none")
+          ? editingType.rules
+          : { ...editingType?.rules, balance_mode: balance_mode ?? "none" },
+      }
+      if (editingType) await attendanceApi.updateLeaveType(token, editingType.id, body)
+      else await attendanceApi.createLeaveType(token, body)
       typeForm.resetFields()
       setTypeOpen(false)
       await load()
@@ -143,14 +149,14 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
 
   return <div className="lifecycle-panel-stack">
     {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
-    <div className="panel-heading"><div><Typography.Title level={4}>假期规则</Typography.Title><Typography.Text type="secondary">每类假期可选择不跟踪余额、允许负余额或余额不足时阻止批准。</Typography.Text></div>{canAdmin && <Button onClick={() => setTypeOpen(true)}>新建假期类型</Button>}</div>
+    <div className="panel-heading"><div><Typography.Title level={4}>假期规则</Typography.Title><Typography.Text type="secondary">未引用类型可编辑全部字段；已用于请假、余额或发假规则时，仅允许修改名称，余额规则不可改。</Typography.Text></div>{canAdmin && <Button onClick={() => { setEditingType(null); typeForm.resetFields(); setTypeOpen(true) }}>新建假期类型</Button>}</div>
     <Table size="small" loading={loading} rowKey="id" dataSource={[...leaveTypes]} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无假期类型" /> }} columns={[
       { title: "代码", dataIndex: "code", width: 160 },
       { title: "名称", dataIndex: "name" },
       { title: "单位", dataIndex: "unit", width: 100, render: (value) => value === "day" ? "天" : "小时" },
       { title: "余额规则", width: 180, render: (_value, row) => ({ none: "不跟踪", tracked: "记录，可为负", enforced: "余额不足不批准" }[String(row.rules.balance_mode ?? "none")] ?? "不跟踪") },
       { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{value}</Tag> },
-      { title: "操作", width: 110, render: (_value, row) => canAdmin ? <Button type="link" onClick={() => openBalanceRule(row)}>设置余额规则</Button> : null },
+      { title: "操作", width: 200, render: (_value, row) => canAdmin ? <Space><Button type="link" onClick={() => { setEditingType(row); typeForm.resetFields(); typeForm.setFieldsValue({ ...row, balance_mode: row.rules.balance_mode ?? "none" }); setTypeOpen(true) }}>编辑</Button><Button type="link" onClick={() => openBalanceRule(row)}>设置余额规则</Button></Space> : null },
     ]} />
 
     <div className="panel-heading"><div><Typography.Title level={4}>请假与销假</Typography.Title><Typography.Text type="secondary">主管理员可直接批准；销假以关联记录呈现并保留原申请。</Typography.Text></div>{canAdmin && <Button type="primary" onClick={() => setRequestOpen(true)}>登记请假</Button>}</div>
@@ -172,7 +178,10 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
       },
     ]} />
 
-    <Modal title="新建假期类型" open={typeOpen} okText="保存" confirmLoading={saving} onOk={() => typeForm.submit()} onCancel={() => setTypeOpen(false)}>
+    {/* EDIT-UNUSED-20261126: rejected edits remain visible and retain form values. */}
+    <Modal title={editingType ? "编辑假期类型" : "新建假期类型"} open={typeOpen} okText="保存" confirmLoading={saving} closable={!saving} keyboard={!saving} mask={{ closable: !saving }} cancelButtonProps={{ disabled: saving }} onOk={() => typeForm.submit()} onCancel={() => { if (!saving) setTypeOpen(false) }}>
+      {error && <Alert type="error" showIcon title={error} />}
+      {editingType && <Alert type="info" showIcon title="已被引用时仅名称可修改；编号、单位及余额规则由系统保存前校验。" />}
       <Form form={typeForm} layout="vertical" requiredMark={false} onFinish={(values) => void createType(values)}>
         <Form.Item label="类型代码" name="code" rules={[{ required: true }]}><Input /></Form.Item>
         <Form.Item label="类型名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
@@ -192,9 +201,11 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
       okText="保存"
       confirmLoading={saving}
       onOk={() => balanceRuleForm.submit()}
-      onCancel={() => setBalanceRuleTarget(null)}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }} cancelButtonProps={{ disabled: saving }}
+      onCancel={() => { if (!saving) setBalanceRuleTarget(null) }}
     >
-      <Alert type="info" showIcon title="规则只影响后续批准和入账，历史流水不会重算" />
+      {error && <Alert type="error" showIcon title={error} />}
+      <Alert type="info" showIcon title="仅未引用的假期类型可调整余额规则；已用于请假、余额或发假规则后不可更改。" />
       <Form form={balanceRuleForm} layout="vertical" requiredMark={false} onFinish={(values) => void updateBalanceRule(values)}>
         <Form.Item label="余额规则" name="balance_mode" rules={[{ required: true }]}>
           <Select options={[

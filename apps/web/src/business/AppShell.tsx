@@ -141,7 +141,7 @@ function DashboardWorkspace({
           <Button onClick={() => onNavigate("recruitment")}>进入招聘需求</Button>
         </Card>
         <Card variant="outlined" title="职位管理">
-          <Typography.Paragraph>维护职务与职级、职等、职类、序列维度，并按生效日期管理版本。</Typography.Paragraph>
+          <Typography.Paragraph>维护职位、独立职务、三级分类及多个职级职等区间。</Typography.Paragraph>
           <Button onClick={() => onNavigate("positions")}>进入职位管理</Button>
         </Card>
         <Card variant="outlined" title="汇报关系">
@@ -217,7 +217,9 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
   }, [])
 
   const visibleWorkspaces = useMemo(
-    () => workspaces.filter((workspace) => !workspace.permission || can(workspace.permission)),
+    // Requirement: WFC-POSITION-R20261118 — 基础资料是共享宿主页，各页签独立鉴权。
+    () => workspaces.filter((workspace) => !workspace.permission || can(workspace.permission)
+      || (workspace.key === "configuration" && (can("WORKFORCE_ADMIN") || can("ORGANIZATION_VIEW")))),
     [can],
   )
 
@@ -289,7 +291,14 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
 
   let content: React.ReactNode
   if (selected === "configuration") {
-    content = <DictionaryWorkspace token={token} canAdmin={can("CONFIGURATION_ADMIN")} />
+    content = <DictionaryWorkspace
+      token={token}
+      canViewGeneral={can("CONFIGURATION_VIEW")}
+      canAdmin={can("CONFIGURATION_ADMIN")}
+      canAdminWorkforce={can("WORKFORCE_ADMIN")}
+      canViewOrganization={can("ORGANIZATION_VIEW")}
+      canAdminOrganization={can("ORGANIZATION_ADMIN")}
+    />
   } else if (selected === "organization") {
     // Requirement: ORG-PROT-002 — 详情Hash在独立标签页直接打开，不先渲染部门列表。
     content = organizationDetailRoute ? (

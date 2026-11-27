@@ -3,14 +3,32 @@
 
 import { apiRequest } from "../../client"
 
-
 // Requirement: ORG-PROT-001 / D-087 — 职位管理把后端既有职务体系显性化为独立宿主页，
 // 前端只按后端 contracts 字段组织请求与响应，不新增领域模型。
 
-export type PositionDimensionType = "LEVEL" | "GRADE" | "CLASS" | "SEQUENCE"
-
+// Requirement: WFC-POSITION-R20261118 — 分类三级与职务独立，多职级区间不再压成单值。
+export type PositionDimensionType =
+  | "LEVEL"
+  | "GRADE"
+  | "CLASS"
+  | "SEQUENCE"
+  | "DUTY"
+  | "FAMILY"
+  | "CATEGORY"
+  | "SUBCATEGORY"
+export interface GradeRange {
+  readonly level_code: string
+  readonly grade_min_code: string
+  readonly grade_max_code: string
+}
 
 export interface Position {
+  readonly edit_token?: string
+  readonly duty_code?: string | null
+  readonly subclass_code?: string | null
+  readonly family_code?: string | null
+  readonly category_code?: string | null
+  readonly grade_ranges?: readonly GradeRange[]
   readonly id: string
   readonly code: string
   readonly name: string
@@ -27,8 +45,8 @@ export interface Position {
   readonly attributes: Readonly<Record<string, unknown>>
 }
 
-
 export interface PositionDimension {
+  readonly edit_token?: string
   readonly id: string
   readonly dimension_type: PositionDimensionType
   readonly code: string
@@ -44,14 +62,12 @@ export interface PositionDimension {
   readonly notes: string | null
 }
 
-
 export interface PositionPage<T> {
   readonly items: readonly T[]
   readonly total: number
   readonly limit: number
   readonly offset: number
 }
-
 
 export interface PositionListQuery {
   readonly effectiveAt?: string
@@ -60,13 +76,15 @@ export interface PositionListQuery {
   readonly dimensionType?: PositionDimensionType
 }
 
-
 export interface PositionVersionPayload {
+  readonly duty_code?: string
+  readonly subclass_code?: string
+  readonly grade_ranges?: readonly GradeRange[]
   readonly name: string
-  readonly level_code: string
-  readonly grade_code: string
-  readonly class_code: string
-  readonly sequence_code: string
+  readonly level_code?: string
+  readonly grade_code?: string
+  readonly class_code?: string
+  readonly sequence_code?: string
   readonly status: string
   readonly effective_from: string
   readonly effective_to?: string
@@ -76,11 +94,9 @@ export interface PositionVersionPayload {
   readonly change_reason: string
 }
 
-
 export interface PositionCreatePayload extends PositionVersionPayload {
   readonly code: string
 }
-
 
 export interface PositionDimensionVersionPayload {
   readonly name: string
@@ -94,12 +110,11 @@ export interface PositionDimensionVersionPayload {
   readonly change_reason: string
 }
 
-
-export interface PositionDimensionCreatePayload extends PositionDimensionVersionPayload {
+export interface PositionDimensionCreatePayload
+  extends PositionDimensionVersionPayload {
   readonly dimension_type: PositionDimensionType
   readonly code: string
 }
-
 
 function listQuery(query: PositionListQuery): string {
   const params = new URLSearchParams()
@@ -110,13 +125,26 @@ function listQuery(query: PositionListQuery): string {
   return params.toString()
 }
 
-
 export const positionApi = {
+  editPosition: (token: string, id: string, body: unknown) =>
+    apiRequest<Position>(`/api/v1/workforce/jobs/${id}`, token, { method: "PATCH", body }),
+  editDimension: (token: string, id: string, body: unknown) =>
+    apiRequest<PositionDimension>(`/api/v1/workforce/job-dimensions/${id}`, token, { method: "PATCH", body }),
   positions: (token: string, query: PositionListQuery = {}) =>
-    apiRequest<PositionPage<Position>>(`/api/v1/workforce/jobs?${listQuery(query)}`, token),
+    apiRequest<PositionPage<Position>>(
+      `/api/v1/workforce/jobs?${listQuery(query)}`,
+      token,
+    ),
   createPosition: (token: string, body: PositionCreatePayload) =>
-    apiRequest<Position>("/api/v1/workforce/jobs", token, { method: "POST", body }),
-  createPositionVersion: (token: string, positionId: string, body: PositionVersionPayload) =>
+    apiRequest<Position>("/api/v1/workforce/jobs", token, {
+      method: "POST",
+      body,
+    }),
+  createPositionVersion: (
+    token: string,
+    positionId: string,
+    body: PositionVersionPayload,
+  ) =>
     apiRequest<Position>(
       `/api/v1/workforce/jobs/${positionId}/versions`,
       token,
@@ -128,11 +156,10 @@ export const positionApi = {
       token,
     ),
   createDimension: (token: string, body: PositionDimensionCreatePayload) =>
-    apiRequest<PositionDimension>(
-      "/api/v1/workforce/job-dimensions",
-      token,
-      { method: "POST", body },
-    ),
+    apiRequest<PositionDimension>("/api/v1/workforce/job-dimensions", token, {
+      method: "POST",
+      body,
+    }),
   createDimensionVersion: (
     token: string,
     dimensionId: string,

@@ -54,6 +54,8 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
   const [swaps, setSwaps] = useState<readonly ScheduleSwap[]>([])
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
   const [modalMode, setModalMode] = useState<ModalMode>(null)
+  // EDIT-UNUSED-20261126: reuse existing editors; API enforces reference and published-state protection.
+  const [editingMaster, setEditingMaster] = useState<ScheduleType | ShiftCycle | FlexibleWindow | null>(null)
   const [draftResult, setDraftResult] = useState<ScheduleDraftResult | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -120,9 +122,12 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
   }
 
   function openDrawer(mode: Exclude<DrawerMode, null>): void {
+    setEditingMaster(null)
     setModalMode(null)
     setDrawerMode(mode)
     setError(null)
+    if (mode === "cycle") cycleForm.resetFields()
+    if (mode === "window") windowForm.resetFields()
     if (mode === "draft") {
       draftForm.resetFields()
       draftForm.setFieldsValue({
@@ -134,6 +139,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
   }
 
   function openModal(mode: Exclude<ModalMode, null>): void {
+    setEditingMaster(null)
     setDrawerMode(null)
     setModalMode(mode)
     setError(null)
@@ -160,16 +166,19 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     setSaving(true)
     setError(null)
     try {
-      await attendanceApi.createScheduleType(token, {
-        code: String(values.code ?? "").toUpperCase(),
+      const body = {
+        code: editingMaster ? String(values.code ?? "") : String(values.code ?? "").toUpperCase(),
         name: values.name,
         requires_shift_cycle: Boolean(values.requires_shift_cycle),
         requires_flexible_window: Boolean(values.requires_flexible_window),
         allows_multiple_shifts_per_day: Boolean(values.allows_multiple_shifts_per_day),
         requires_publish: values.requires_publish !== false,
-      })
+        rules: editingMaster?.rules ?? {},
+      }
+      if (editingMaster) await attendanceApi.editScheduleMaster(token, "schedule-types", editingMaster.id, body)
+      else await attendanceApi.createScheduleType(token, body)
       setModalMode(null)
-      setNotice("排班类型已创建。")
+      setNotice(editingMaster ? "排班类型已保存。" : "排班类型已创建。")
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "排班类型创建失败")
@@ -182,16 +191,19 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     setSaving(true)
     setError(null)
     try {
-      await attendanceApi.createShiftCycle(token, {
+      const body = {
         code: values.code,
         name: values.name,
         schedule_type_id: values.schedule_type_id,
         cycle_start_date: values.cycle_start_date,
         cycle_days: Number(values.cycle_days),
         shift_sequence: values.shift_sequence ?? [],
-      })
+        rules: editingMaster?.rules ?? {},
+      }
+      if (editingMaster) await attendanceApi.editScheduleMaster(token, "shift-cycles", editingMaster.id, body)
+      else await attendanceApi.createShiftCycle(token, body)
       setDrawerMode(null)
-      setNotice("轮班周期已创建。")
+      setNotice(editingMaster ? "轮班周期已保存。" : "轮班周期已创建。")
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "轮班周期创建失败")
@@ -204,20 +216,23 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     setSaving(true)
     setError(null)
     try {
-      await attendanceApi.createFlexibleWindow(token, {
+      const body = {
         code: values.code,
         name: values.name,
         schedule_type_id: values.schedule_type_id,
-        arrival_window_start: values.arrival_window_start ?? null,
-        arrival_window_end: values.arrival_window_end ?? null,
-        departure_window_start: values.departure_window_start ?? null,
-        departure_window_end: values.departure_window_end ?? null,
-        standard_daily_minutes: values.standard_daily_minutes === undefined
+        arrival_window_start: values.arrival_window_start || null,
+        arrival_window_end: values.arrival_window_end || null,
+        departure_window_start: values.departure_window_start || null,
+        departure_window_end: values.departure_window_end || null,
+        standard_daily_minutes: values.standard_daily_minutes == null
           ? null
           : Number(values.standard_daily_minutes),
-      })
+        rules: editingMaster?.rules ?? {},
+      }
+      if (editingMaster) await attendanceApi.editScheduleMaster(token, "flexible-windows", editingMaster.id, body)
+      else await attendanceApi.createFlexibleWindow(token, body)
       setDrawerMode(null)
-      setNotice("弹性窗口已创建。")
+      setNotice(editingMaster ? "弹性窗口已保存。" : "弹性窗口已创建。")
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "弹性窗口创建失败")
@@ -340,6 +355,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...scheduleTypes]}
       locale={{ emptyText: "暂无排班类型" }}
       columns={[
+        { title: "操作", render: (_, row) => canAdmin && <Button type="link" onClick={() => { openModal("type"); setEditingMaster(row); typeForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 140 },
         { title: "名称", dataIndex: "name" },
         { title: "轮班周期", dataIndex: "requires_shift_cycle", width: 110, render: (value) => value ? "需要" : "不需要" },
@@ -364,6 +380,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...shiftCycles]}
       locale={{ emptyText: "暂无轮班周期" }}
       columns={[
+        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" onClick={() => { openDrawer("cycle"); setEditingMaster(row); cycleForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 150 },
         { title: "名称", dataIndex: "name" },
         { title: "排班类型", dataIndex: "schedule_type_id", width: 160, render: (value) => scheduleTypes.find((item) => item.id === value)?.name ?? value },
@@ -388,6 +405,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...flexibleWindows]}
       locale={{ emptyText: "暂无弹性窗口" }}
       columns={[
+        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" onClick={() => { openDrawer("window"); setEditingMaster(row); windowForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 150 },
         { title: "名称", dataIndex: "name" },
         { title: "排班类型", dataIndex: "schedule_type_id", width: 160, render: (value) => scheduleTypes.find((item) => item.id === value)?.name ?? value },
@@ -473,13 +491,15 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     />
 
     <Modal
-      title="新建排班类型"
+      title={editingMaster ? "编辑排班类型" : "新建排班类型"}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }} cancelButtonProps={{ disabled: saving }}
       open={modalMode === "type"}
       okText="保存"
       confirmLoading={saving}
       onOk={() => typeForm.submit()}
-      onCancel={() => setModalMode(null)}
+      onCancel={() => { if (!saving) setModalMode(null) }}
     >
+      {error && <Alert type="error" showIcon title={error} />}
       <Form form={typeForm} layout="vertical" requiredMark={false} onFinish={(values) => void createType(values)}>
         <Form.Item label="类型代码" name="code" rules={[{ required: true }]}><Input /></Form.Item>
         <Form.Item label="类型名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
@@ -523,17 +543,19 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     </Modal>
 
     <Drawer
-      title="新建轮班周期"
+      title={editingMaster ? "编辑轮班周期草稿" : "新建轮班周期"}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
       size="large"
       open={drawerMode === "cycle"}
-      onClose={() => setDrawerMode(null)}
+      onClose={() => { if (!saving) setDrawerMode(null) }}
       footer={(
         <Space>
-          <Button onClick={() => setDrawerMode(null)}>取消</Button>
+          <Button disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => cycleForm.submit()}>保存</Button>
         </Space>
       )}
     >
+      {error && <Alert type="error" showIcon title={error} />}
       <Form form={cycleForm} layout="vertical" requiredMark={false} onFinish={(values) => void createCycle(values)}>
         <Form.Item label="周期代码" name="code" rules={[{ required: true }]}><Input /></Form.Item>
         <Form.Item label="周期名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
@@ -547,17 +569,19 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     </Drawer>
 
     <Drawer
-      title="新建弹性窗口"
+      title={editingMaster ? "编辑弹性窗口草稿" : "新建弹性窗口"}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
       size="large"
       open={drawerMode === "window"}
-      onClose={() => setDrawerMode(null)}
+      onClose={() => { if (!saving) setDrawerMode(null) }}
       footer={(
         <Space>
-          <Button onClick={() => setDrawerMode(null)}>取消</Button>
+          <Button disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => windowForm.submit()}>保存</Button>
         </Space>
       )}
     >
+      {error && <Alert type="error" showIcon title={error} />}
       <Form form={windowForm} layout="vertical" requiredMark={false} onFinish={(values) => void createWindow(values)}>
         <Form.Item label="窗口代码" name="code" rules={[{ required: true }]}><Input /></Form.Item>
         <Form.Item label="窗口名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>

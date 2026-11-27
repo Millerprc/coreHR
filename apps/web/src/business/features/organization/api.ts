@@ -26,8 +26,24 @@ export function command(expectedVersion: number, changeReason: string) {
   }
 }
 
+// 2026-11-18：原位编辑需要完整法人/花名册选项，不能截断为前200条。
+export async function organizationDirectory(token: string, resource: "persons" | "legal-entities") {
+  const items: DirectoryOption[] = []
+  for (let offset = 0; ; offset += 200) {
+    const page = await apiRequest<PageResponse<DirectoryOption>>(
+      `/api/v1/workforce/${resource}?limit=200&offset=${offset}`, token,
+    )
+    items.push(...page.items)
+    if (items.length >= page.total || page.items.length === 0) return items
+  }
+}
+
 
 export const organizationApi = {
+  // ORG-SORT-20261119：同级顺序为全局即时展示配置，不创建人事生效版本。
+  reorderSiblings: (token: string, parentId: string, organizationIds: string[]) =>
+    apiRequest("/api/v1/organizations/sibling-order", token, { method: "PUT",
+      body: { parent_organization_id: parentId, organization_ids: organizationIds } }),
   types: (token: string) =>
     apiRequest<readonly OrganizationType[]>("/api/v1/organization-types", token),
   createType: (token: string, body: unknown) =>
@@ -57,6 +73,10 @@ export const organizationApi = {
     apiRequest<Organization>("/api/v1/organizations", token, { method: "POST", body }),
   scheduleVersion: (token: string, id: string, body: unknown) =>
     apiRequest(`/api/v1/organizations/${id}/versions`, token, { method: "POST", body }),
+  correctVersion: (token: string, id: string, body: unknown) =>
+    apiRequest(`/api/v1/organizations/${id}/corrections`, token, { method: "POST", body }),
+  editEvent: (token: string, id: string, body: unknown) =>
+    apiRequest(`/api/v1/organization-events/${id}`, token, { method: "PATCH", body }),
   cancelEvent: (token: string, id: string, body: unknown) =>
     apiRequest(`/api/v1/organization-events/${id}/cancel`, token, { method: "POST", body }),
   relations: (token: string, id: string, effectiveAt: string) =>
@@ -81,6 +101,8 @@ export const organizationApi = {
     apiRequest<readonly CostCenter[]>("/api/v1/cost-centers", token),
   createCostCenter: (token: string, body: unknown) =>
     apiRequest<CostCenter>("/api/v1/cost-centers", token, { method: "POST", body }),
+  editCostCenter: (token: string, id: string, body: unknown) =>
+    apiRequest<CostCenter>(`/api/v1/cost-centers/${id}`, token, { method: "PATCH", body }),
   allocation: async (token: string, id: string, effectiveAt: string) => {
     try {
       return await apiRequest<CostAllocation>(

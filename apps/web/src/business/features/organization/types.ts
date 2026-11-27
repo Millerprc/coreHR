@@ -47,6 +47,8 @@ export interface Organization {
   readonly effective_to: string | null
   readonly version: number
   readonly planned_events: readonly OrganizationEvent[]
+  readonly aggregate_version?: number
+  readonly edit_token?: string
 }
 
 
@@ -65,6 +67,7 @@ export interface OrganizationRelations {
   readonly legal_entity_ids: readonly string[]
   readonly legal_entity_version: number
   readonly leader_person_ids: readonly string[]
+  readonly hrg_person_ids?: readonly string[]
   readonly leader_version: number
   readonly bp_membership_ids: readonly string[]
 }

@@ -14,6 +14,7 @@ import {
   Skeleton,
   Space,
   Tag,
+  Tabs,
   Tree,
   Typography,
 } from "antd"
@@ -21,6 +22,8 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { DataNode } from "antd/es/tree"
 
 import { ApiClientError, apiRequest } from "../../client"
+import { OrganizationTypeMaintenance } from "./OrganizationTypeMaintenance"
+import { PositionBasicData } from "../organization/PositionBasicData"
 
 
 interface Dictionary {
@@ -61,13 +64,17 @@ interface DictionaryItemListResponse {
 
 
 interface DictionaryWorkspaceProps {
+  readonly canViewGeneral?: boolean
+  readonly canAdminWorkforce?: boolean
   readonly token: string
   readonly canAdmin: boolean
+  readonly canViewOrganization?: boolean
+  readonly canAdminOrganization?: boolean
 }
 
 
 type EditorState =
-  | { readonly kind: "dictionary" }
+  | { readonly kind: "dictionary"; readonly dictionary?: Dictionary }
   | { readonly kind: "item"; readonly item?: DictionaryItem }
   | null
 
@@ -113,7 +120,24 @@ function itemTree(items: readonly DictionaryItem[], query: string): DataNode[] {
 }
 
 
-export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProps) {
+// 2026-11-18：在基础资料中区分组织专用资料与通用字典；写权限不互相替代。
+export function DictionaryWorkspace(props: DictionaryWorkspaceProps) {
+  // Requirement: WFC-POSITION-R20261118 — 不因进入共享宿主页就加载无权读取的字典。
+  const items = [
+    ...((props.canViewGeneral ?? true) ? [{ key: "general", label: "通用字典", children: <GeneralDictionaryWorkspace {...props} /> }] : []),
+    ...(props.canAdminWorkforce ? [{
+      key: "positions", label: "职位基础资料",
+      children: <PositionBasicData token={props.token} canAdmin={props.canAdminWorkforce} />,
+    }] : []),
+    ...(props.canViewOrganization ? [{ key: "organization", label: "组织管理基础资料", children: <section className="workspace-section">
+      <Typography.Title level={2}>部门类型</Typography.Title>
+      <OrganizationTypeMaintenance token={props.token} canAdmin={props.canAdminOrganization ?? false} />
+    </section> }] : []),
+  ]
+  return items.length ? <Tabs items={items} /> : <Alert type="warning" title="无权访问基础资料" showIcon />
+}
+
+function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProps) {
   const [dictionaries, setDictionaries] = useState<readonly Dictionary[]>([])
   const [items, setItems] = useState<readonly DictionaryItem[]>([])
   const [selectedDictionaryId, setSelectedDictionaryId] = useState<string | null>(null)
@@ -202,9 +226,10 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
 
   const treeData = useMemo(() => itemTree(items, query), [items, query])
 
-  function openDictionaryEditor(): void {
+  function openDictionaryEditor(dictionary?: Dictionary): void {
     form.resetFields()
-    setEditor({ kind: "dictionary" })
+    if (dictionary) form.setFieldsValue({ code: dictionary.code, name: dictionary.name, english_name: dictionary.english_name, description: dictionary.description })
+    setEditor({ kind: "dictionary", dictionary })
   }
 
   function openItemEditor(item?: DictionaryItem): void {
@@ -231,19 +256,18 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     try {
       if (editor.kind === "dictionary") {
         const created = await apiRequest<Dictionary>(
-          "/api/v1/configuration/dictionaries",
+          editor.dictionary ? `/api/v1/configuration/dictionaries/${editor.dictionary.id}` : "/api/v1/configuration/dictionaries",
           token,
-          { method: "POST", body: values },
+          { method: editor.dictionary ? "PATCH" : "POST", body: values },
         )
         setEditor(null)
         await loadDictionaries()
         setSelectedDictionaryId(created.id)
       } else if (editor.item) {
-        const { code: _code, ...editable } = values
         await apiRequest<DictionaryItem>(
           `/api/v1/configuration/dictionary-items/${editor.item.id}`,
           token,
-          { method: "PATCH", body: editable },
+          { method: "PATCH", body: { ...values, parent_item_id: values.parent_item_id ?? null } },
         )
         setEditor(null)
         await loadItems()
@@ -257,12 +281,8 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
         await loadItems()
       }
     } catch (caught) {
-      if (caught instanceof ApiClientError && caught.status === 409) {
-        setError("数据已发生变化，已刷新最新内容，请确认后重试。")
-        await loadItems()
-      } else {
-        setError(caught instanceof Error ? caught.message : "保存失败")
-      }
+      // EDIT-UNUSED-20261126: preserve input and the server's concrete reference/duplicate message.
+      setError(caught instanceof Error ? caught.message : "保存失败")
     } finally {
       setSaving(false)
     }
@@ -306,7 +326,7 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
             维护稳定业务代码、层级关系和启停状态。历史业务记录不会因显示名称变化而改写。
           </Typography.Paragraph>
         </div>
-        {canAdmin && <Button type="primary" onClick={openDictionaryEditor}>新建字典</Button>}
+        {canAdmin && <Button type="primary" onClick={() => openDictionaryEditor()}>新建字典</Button>}
       </div>
       {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
       <Input.Search
@@ -359,6 +379,7 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
                   </div>
                   {canAdmin && (
                     <Space>
+                      <Button onClick={() => openDictionaryEditor(selectedDictionary)}>编辑字典</Button>
                       <Button onClick={() => openItemEditor()}>新建字典项</Button>
                       <Button disabled={!selectedItem} onClick={() => selectedItem && openItemEditor(selectedItem)}>编辑</Button>
                       <Button danger disabled={!selectedItem?.is_active} onClick={() => selectedItem && setDeactivating(selectedItem)}>停用</Button>
@@ -386,16 +407,17 @@ export function DictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
       )}
 
       <Drawer
-        title={editor?.kind === "dictionary" ? "新建字典" : editor?.item ? "编辑字典项" : "新建字典项"}
+        title={editor?.kind === "dictionary" ? (editor.dictionary ? "编辑字典" : "新建字典") : editor?.item ? "编辑字典项" : "新建字典项"}
         size="large"
         open={editor !== null}
         onClose={() => setEditor(null)}
         destroyOnHidden
         extra={<Button autoInsertSpace={false} type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>}
       >
+        {error && <Alert type="error" showIcon title={error} />}
         <Form form={form} layout="vertical" requiredMark={false} onFinish={(values) => void save(values)}>
           <Form.Item label="代码" name="code" rules={[{ required: true, message: "请输入稳定代码" }]}>
-            <Input disabled={editor?.kind === "item" && Boolean(editor.item)} placeholder="例如 EMPLOYEE_TYPE" />
+            <Input placeholder="例如 EMPLOYEE_TYPE" />
           </Form.Item>
           <Form.Item label="中文名称" name="name" rules={[{ required: true, message: "请输入中文名称" }]}>
             <Input />

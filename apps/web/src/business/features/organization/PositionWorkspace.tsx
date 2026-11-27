@@ -1,859 +1,556 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
-
 import {
   Alert,
   Button,
-  Divider,
+  Descriptions,
+  Drawer,
   Form,
   Input,
-  InputNumber,
   Modal,
   Select,
-  Tabs,
-  Tag,
+  Space,
+  Table,
   Typography,
 } from "antd"
-import type { ColumnsType } from "antd/es/table"
-import { useCallback, useEffect, useMemo, useState } from "react"
-
-import { ApiClientError } from "../../client"
-import { DataTable } from "../../components/DataTable"
-import { EffectiveDatePicker } from "../../components/EffectiveDatePicker"
-import { FilterBar } from "../../components/FilterBar"
-import { FilterField } from "../../components/FilterField"
-import { MetricStrip } from "../../components/MetricStrip"
-import { WorkspaceDenied, WorkspaceShell } from "../../components/WorkspaceShell"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { WorkspaceShell } from "../../components/WorkspaceShell"
 import { positionApi } from "./position-api"
 import type {
   Position,
-  PositionCreatePayload,
   PositionDimension,
-  PositionDimensionCreatePayload,
-  PositionDimensionType,
-  PositionDimensionVersionPayload,
   PositionVersionPayload,
 } from "./position-api"
+import { allDimensions, nextDate, today, validateRanges } from "./position-data"
+import { downloadCsv, PositionDataImport } from "./PositionDataImport"
 
-
-// Requirement: ORG-PROT-001 / D-087 — 职位管理是组织管理分组下的独立宿主页，
-// 显性化后端既有的职务体系，并保留后端“生效日期化版本”这一数据模型优势。
-
-const POSITION_PAGE_SIZE = 20
-const DIMENSION_PAGE_SIZE = 20
-const DIMENSION_FETCH_LIMIT = 500
-const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_.-]{0,49}$/
-
-const dimensionTypeLabels: Readonly<Record<PositionDimensionType, string>> = {
-  LEVEL: "职级",
-  GRADE: "职等",
-  CLASS: "职类",
-  SEQUENCE: "序列",
-}
-
-const dimensionTypeOptions = (Object.entries(dimensionTypeLabels) as readonly [
-  PositionDimensionType,
-  string,
-][]).map(([value, label]) => ({ value, label }))
-
-const statusOptions = [
-  { value: "active", label: "启用" },
-  { value: "inactive", label: "停用" },
-]
-
-
-export interface PositionWorkspaceProps {
-  readonly token: string
-  readonly canAdmin: boolean
-}
-
-
-type PositionEditor =
-  | { readonly kind: "position"; readonly record?: Position }
-  | { readonly kind: "dimension"; readonly record?: PositionDimension }
-  | null
-
-
-function today(): string {
-  const value = new Date()
-  const year = value.getFullYear()
-  const month = String(value.getMonth() + 1).padStart(2, "0")
-  const day = String(value.getDate()).padStart(2, "0")
-  return `${year}-${month}-${day}`
-}
-
-
-function addDays(date: string, days: number): string {
-  const parsed = new Date(`${date}T00:00:00`)
-  parsed.setDate(parsed.getDate() + days)
-  const year = parsed.getFullYear()
-  const month = String(parsed.getMonth() + 1).padStart(2, "0")
-  const day = String(parsed.getDate()).padStart(2, "0")
-  return `${year}-${month}-${day}`
-}
-
-
-// 后端要求新版本生效日期晚于最新版本，前端默认值同样落在最新版本之后。
-function nextEffectiveFrom(currentEffectiveFrom: string): string {
-  const candidate = addDays(currentEffectiveFrom, 1)
-  return candidate > today() ? candidate : today()
-}
-
-
-function readString(values: Record<string, unknown>, key: string): string {
-  const value = values[key]
-  return typeof value === "string" ? value.trim() : ""
-}
-
-
-function readOptionalString(values: Record<string, unknown>, key: string): string | undefined {
-  const value = readString(values, key)
-  return value ? value : undefined
-}
-
-
-function readNumber(values: Record<string, unknown>, key: string): number {
-  const value = values[key]
-  return typeof value === "number" ? value : 0
-}
-
-
-function readDimensionType(
-  values: Record<string, unknown>,
-  key: string,
-): PositionDimensionType | undefined {
-  const value = values[key]
-  if (typeof value !== "string") return undefined
-  return value in dimensionTypeLabels ? (value as PositionDimensionType) : undefined
-}
-
-
-function readStatus(values: Record<string, unknown>): string {
-  const value = readString(values, "status")
-  return value === "inactive" ? "inactive" : "active"
-}
-
-
-function buildPositionPayload(values: Record<string, unknown>): PositionCreatePayload {
-  return {
-    code: readString(values, "code"),
-    name: readString(values, "name"),
-    level_code: readString(values, "level_code"),
-    grade_code: readString(values, "grade_code"),
-    class_code: readString(values, "class_code"),
-    sequence_code: readString(values, "sequence_code"),
-    status: readStatus(values),
-    effective_from: readString(values, "effective_from"),
-    effective_to: readOptionalString(values, "effective_to"),
-    source_job_id: readOptionalString(values, "source_job_id"),
-    notes: readOptionalString(values, "notes"),
-    attributes: {},
-    change_reason: readString(values, "change_reason"),
+// Requirement: WFC-POSITION-R20261118 — 职位组合引用，序列即职位类，详情和版本表单共用抽屉。
+export function PositionWorkspace({
+  token,
+  canAdmin,
+}: {
+  token: string
+  canAdmin: boolean
+}) {
+  const [date, setDate] = useState(today),
+    [page, setPage] = useState(1),
+    [total, setTotal] = useState(0)
+  const [rows, setRows] = useState<readonly Position[]>([]),
+    [dimensions, setDimensions] = useState<PositionDimension[]>([]),
+    [candidates, setCandidates] = useState<PositionDimension[]>([])
+  const [busy, setBusy] = useState(false),
+    [candidateBusy, setCandidateBusy] = useState(false),
+    [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null),
+    [editorError, setEditorError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Position | null>(null),
+    [open, setOpen] = useState(false),
+    [editing, setEditing] = useState(false),
+    [search, setSearch] = useState("")
+  const [form] = Form.useForm<PositionVersionPayload & { code: string }>()
+  const loadSequence = useRef(0)
+  const [dirty, setDirty] = useState(false)
+  const [directEdit, setDirectEdit] = useState(false)
+  const [candidateReady, setCandidateReady] = useState(false)
+  const [confirmModal, confirmContext] = Modal.useModal()
+  function leaveEditor(close: boolean) {
+    const leave = () => {
+      setDirty(false)
+      setEditing(false)
+      if (close || !selected) setOpen(false)
+    }
+    if (saving) return
+    if (dirty)
+      confirmModal.confirm({
+        title: "放弃未保存的修改？",
+        okText: "放弃修改",
+        cancelText: "继续编辑",
+        onOk: leave,
+      })
+    else leave()
   }
-}
-
-
-function buildPositionVersionPayload(
-  values: Record<string, unknown>,
-  record: Position,
-): PositionVersionPayload {
-  return {
-    name: readString(values, "name"),
-    level_code: readString(values, "level_code"),
-    grade_code: readString(values, "grade_code"),
-    class_code: readString(values, "class_code"),
-    sequence_code: readString(values, "sequence_code"),
-    status: readStatus(values),
-    effective_from: readString(values, "effective_from"),
-    effective_to: readOptionalString(values, "effective_to"),
-    source_job_id: readOptionalString(values, "source_job_id") ?? record.source_job_id ?? undefined,
-    notes: readOptionalString(values, "notes"),
-    attributes: { ...record.attributes },
-    change_reason: readString(values, "change_reason"),
-  }
-}
-
-
-function buildDimensionPayload(
-  values: Record<string, unknown>,
-): PositionDimensionCreatePayload {
-  return {
-    dimension_type: readDimensionType(values, "dimension_type") ?? "LEVEL",
-    code: readString(values, "code"),
-    name: readString(values, "name"),
-    parent_dimension_type: readDimensionType(values, "parent_dimension_type"),
-    parent_dimension_code: readOptionalString(values, "parent_dimension_code"),
-    sort_order: readNumber(values, "sort_order"),
-    status: readStatus(values),
-    effective_from: readString(values, "effective_from"),
-    effective_to: readOptionalString(values, "effective_to"),
-    notes: readOptionalString(values, "notes"),
-    change_reason: readString(values, "change_reason"),
-  }
-}
-
-
-function buildDimensionVersionPayload(
-  values: Record<string, unknown>,
-): PositionDimensionVersionPayload {
-  return {
-    name: readString(values, "name"),
-    parent_dimension_type: readDimensionType(values, "parent_dimension_type"),
-    parent_dimension_code: readOptionalString(values, "parent_dimension_code"),
-    sort_order: readNumber(values, "sort_order"),
-    status: readStatus(values),
-    effective_from: readString(values, "effective_from"),
-    effective_to: readOptionalString(values, "effective_to"),
-    notes: readOptionalString(values, "notes"),
-    change_reason: readString(values, "change_reason"),
-  }
-}
-
-
-export function PositionWorkspace({ token, canAdmin }: PositionWorkspaceProps): React.JSX.Element {
-  const [activeTab, setActiveTab] = useState<"positions" | "dimensions">("positions")
-  const [effectiveAt, setEffectiveAt] = useState(today)
-  const [searchText, setSearchText] = useState("")
-  const [page, setPage] = useState(1)
-  const [positions, setPositions] = useState<readonly Position[]>([])
-  const [positionTotal, setPositionTotal] = useState(0)
-  const [dimensions, setDimensions] = useState<readonly PositionDimension[]>([])
-  const [loading, setLoading] = useState(true)
-  const [dimensionLoading, setDimensionLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [editorError, setEditorError] = useState<string | null>(null)
-  const [forbidden, setForbidden] = useState(false)
-  const [editor, setEditor] = useState<PositionEditor>(null)
-  const [editorValues, setEditorValues] = useState<Record<string, unknown>>({})
-  const [form] = Form.useForm()
-
-  const loadPositions = useCallback(async () => {
-    setLoading(true)
+  const formDate = Form.useWatch("effective_from", form) as string | undefined,
+    subclass = Form.useWatch("subclass_code", form) as string | undefined
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current
+    setBusy(true)
+    setRows([])
+    setDimensions([])
     setError(null)
     try {
-      const result = await positionApi.positions(token, {
-        effectiveAt,
-        limit: POSITION_PAGE_SIZE,
-        offset: (page - 1) * POSITION_PAGE_SIZE,
-      })
-      setPositions(result.items)
-      setPositionTotal(result.total)
-    } catch (caught) {
-      if (caught instanceof ApiClientError && caught.status === 403) setForbidden(true)
-      else setError(caught instanceof Error ? caught.message : "职位列表加载失败")
+      const [jobs, ds] = await Promise.all([
+        positionApi.positions(token, {
+          effectiveAt: date,
+          limit: 20,
+          offset: (page - 1) * 20,
+        }),
+        allDimensions(token, date),
+      ])
+      if (sequence !== loadSequence.current) return
+      setRows(jobs.items)
+      setTotal(jobs.total)
+      setDimensions(ds)
+    } catch (e) {
+      if (sequence === loadSequence.current)
+        setError(e instanceof Error ? e.message : "加载失败")
     } finally {
-      setLoading(false)
+      if (sequence === loadSequence.current) setBusy(false)
     }
-  }, [effectiveAt, page, token])
-
-  const loadDimensions = useCallback(async () => {
-    setDimensionLoading(true)
-    setError(null)
-    try {
-      const result = await positionApi.dimensions(token, {
-        effectiveAt,
-        limit: DIMENSION_FETCH_LIMIT,
-        offset: 0,
+  }, [token, date, page])
+  useEffect(() => {
+    void load()
+    return () => {
+      loadSequence.current++
+    }
+  }, [load])
+  useEffect(() => {
+    if (!editing || !formDate) return
+    let cancelled = false
+    setCandidateBusy(true)
+    setCandidateReady(false)
+    setCandidates([])
+    allDimensions(token, formDate)
+      .then((ds) => {
+        if (!cancelled) {
+          setCandidates(ds)
+          setCandidateReady(true)
+        }
       })
-      setDimensions(result.items)
-    } catch (caught) {
-      if (caught instanceof ApiClientError && caught.status === 403) setForbidden(true)
-      else setError(caught instanceof Error ? caught.message : "职务维度加载失败")
-    } finally {
-      setDimensionLoading(false)
+      .catch((e) => {
+        if (!cancelled) setEditorError(String(e))
+      })
+      .finally(() => {
+        if (!cancelled) setCandidateBusy(false)
+      })
+    return () => {
+      cancelled = true
     }
-  }, [effectiveAt, token])
-
-  useEffect(() => {
-    void loadPositions()
-  }, [loadPositions])
-
-  useEffect(() => {
-    void loadDimensions()
-  }, [loadDimensions])
-
-  const visiblePositions = useMemo(() => {
-    const query = searchText.trim().toLocaleLowerCase()
-    if (!query) return positions
-    return positions.filter((item) => (
-      item.name.toLocaleLowerCase().includes(query)
-      || item.code.toLocaleLowerCase().includes(query)
-    ))
-  }, [positions, searchText])
-
-  const visibleDimensions = useMemo(() => {
-    const query = searchText.trim().toLocaleLowerCase()
-    if (!query) return dimensions
-    return dimensions.filter((item) => (
-      item.name.toLocaleLowerCase().includes(query)
-      || item.code.toLocaleLowerCase().includes(query)
-    ))
-  }, [dimensions, searchText])
-
-  const dimensionCounts = useMemo(() => {
-    const counts: Record<PositionDimensionType, number> = {
-      LEVEL: 0,
-      GRADE: 0,
-      CLASS: 0,
-      SEQUENCE: 0,
-    }
-    for (const item of dimensions) counts[item.dimension_type] += 1
-    return counts
-  }, [dimensions])
-
-  // 职位只能引用生效日期上有效的启用维度，后端对停用维度直接返回 422。
-  const dimensionOptions = useMemo(() => {
-    const options: Record<PositionDimensionType, { label: string; value: string }[]> = {
-      LEVEL: [],
-      GRADE: [],
-      CLASS: [],
-      SEQUENCE: [],
-    }
-    for (const item of dimensions) {
-      if (item.status !== "active") continue
-      options[item.dimension_type].push({ label: `${item.name} (${item.code})`, value: item.code })
-    }
-    return options
-  }, [dimensions])
-
-  const parentOptions = useMemo(() => dimensions.map((item) => ({
-    label: `${dimensionTypeLabels[item.dimension_type]} · ${item.name} (${item.code})`,
-    value: `${item.dimension_type}:${item.code}`,
-  })), [dimensions])
-
-  const parentReference = Form.useWatch("parent_reference", form) as string | undefined
-
-  useEffect(() => {
-    if (!parentReference) {
-      form.setFieldsValue({ parent_dimension_type: undefined, parent_dimension_code: undefined })
+  }, [editing, formDate, token])
+  const name = (type: string, code?: string | null, ds = dimensions) =>
+    ds.find((d) => d.dimension_type === type && d.code === code)?.name ??
+    code ??
+    "未配置"
+  const path = (code?: string | null, ds = dimensions) => {
+    const sub = ds.find(
+        (d) => d.dimension_type === "SUBCATEGORY" && d.code === code,
+      ),
+      cat = ds.find(
+        (d) =>
+          d.dimension_type === "CATEGORY" &&
+          d.code === sub?.parent_dimension_code,
+      )
+    return sub
+      ? [name("FAMILY", cat?.parent_dimension_code, ds), cat?.name, sub.name]
+          .filter(Boolean)
+          .join(" / ")
+      : "待补分类"
+  }
+  const ranges = (p: Position) =>
+    (p.grade_ranges?.length
+      ? p.grade_ranges
+      : [
+          {
+            level_code: p.level_code,
+            grade_min_code: p.grade_code,
+            grade_max_code: p.grade_code,
+          },
+        ]
+    )
+      .map(
+        (r) =>
+          `${name("LEVEL", r.level_code)}（${name("GRADE", r.grade_min_code)}～${name("GRADE", r.grade_max_code)}）`,
+      )
+      .join("、")
+  const recordPath = (p: Position) =>
+    p.family_code && p.category_code && p.subclass_code
+      ? [
+          name("FAMILY", p.family_code),
+          name("CATEGORY", p.category_code),
+          name("SUBCATEGORY", p.subclass_code),
+        ].join(" / ")
+      : path(p.subclass_code)
+  function edit(record: Position | null, direct = false) {
+    // DATA-EDIT-20261126: correction reuses this drawer and period; only version changes ask for a reason.
+    setDirectEdit(direct)
+    setDirty(false)
+    setSelected(record)
+    setEditorError(null)
+    setEditing(true)
+    setOpen(true)
+    form.resetFields()
+    form.setFieldsValue(
+      record
+        ? {
+            ...record,
+            duty_code: record.duty_code ?? undefined,
+            subclass_code: record.subclass_code ?? undefined,
+            effective_to: record.effective_to ?? undefined,
+            source_job_id: record.source_job_id ?? undefined,
+            notes: record.notes ?? undefined,
+            attributes: { ...record.attributes },
+            effective_from: direct ? record.effective_from : nextDate(record.effective_from),
+            grade_ranges: record.grade_ranges?.length
+              ? [...record.grade_ranges]
+              : [
+                  {
+                    level_code: record.level_code,
+                    grade_min_code: record.grade_code,
+                    grade_max_code: record.grade_code,
+                  },
+                ],
+            change_reason: "",
+          }
+        : {
+            status: "active",
+            effective_from: date,
+            grade_ranges: [
+              { level_code: "", grade_min_code: "", grade_max_code: "" },
+            ],
+          },
+    )
+  }
+  async function save(values: PositionVersionPayload & { code: string }) {
+    if (!candidateReady) {
+      setEditorError("候选资料尚未成功加载，请重试")
       return
     }
-    const [parentType, ...codeParts] = parentReference.split(":")
-    form.setFieldsValue({
-      parent_dimension_type: parentType,
-      parent_dimension_code: codeParts.join(":"),
-    })
-  }, [form, parentReference])
-
-  const editorRecord = editor?.kind === "position" ? editor.record : undefined
-  const editorDimension = editor?.kind === "dimension" ? editor.record : undefined
-
-  function openPositionEditor(record?: Position): void {
-    setEditorError(null)
-    setEditorValues(record
-      ? {
-        name: record.name,
-        level_code: record.level_code,
-        grade_code: record.grade_code,
-        class_code: record.class_code,
-        sequence_code: record.sequence_code,
-        status: record.status,
-        effective_from: nextEffectiveFrom(record.effective_from),
-        effective_to: record.effective_to ?? undefined,
-        notes: record.notes ?? undefined,
-      }
-      : { status: "active", effective_from: today() })
-    setEditor({ kind: "position", record })
-  }
-
-  function openDimensionEditor(record?: PositionDimension): void {
-    setEditorError(null)
-    setEditorValues(record
-      ? {
-        name: record.name,
-        parent_reference: record.parent_dimension_type && record.parent_dimension_code
-          ? `${record.parent_dimension_type}:${record.parent_dimension_code}`
-          : undefined,
-        parent_dimension_type: record.parent_dimension_type ?? undefined,
-        parent_dimension_code: record.parent_dimension_code ?? undefined,
-        sort_order: record.sort_order,
-        status: record.status,
-        effective_from: nextEffectiveFrom(record.effective_from),
-        effective_to: record.effective_to ?? undefined,
-        notes: record.notes ?? undefined,
-      }
-      : {
-        dimension_type: "LEVEL",
-        sort_order: 0,
-        status: "active",
-        effective_from: today(),
-      })
-    setEditor({ kind: "dimension", record })
-  }
-
-  function closeEditor(): void {
-    setEditor(null)
-    setEditorError(null)
-  }
-
-  function changeEffectiveAt(value: string): void {
-    setPage(1)
-    setEffectiveAt(value || today())
-  }
-
-  async function save(values: Record<string, unknown>): Promise<void> {
-    if (!editor) return
+    const issue = validateRanges(values.grade_ranges ?? [], candidates)
+    if (issue) {
+      setEditorError(issue)
+      return
+    }
     setSaving(true)
     setEditorError(null)
     try {
-      if (editor.kind === "position") {
-        if (editor.record) {
-          await positionApi.createPositionVersion(
-            token,
-            editor.record.id,
-            buildPositionVersionPayload(values, editor.record),
-          )
-        } else {
-          await positionApi.createPosition(token, buildPositionPayload(values))
-        }
-      } else if (editor.record) {
-        await positionApi.createDimensionVersion(
-          token,
-          editor.record.id,
-          buildDimensionVersionPayload(values),
-        )
-      } else {
-        await positionApi.createDimension(token, buildDimensionPayload(values))
+      const payload = {
+        ...values,
+        // Requirement: WFC-POSITION-R20261118 — 清空可选日期表示无失效日，不传API无法解析的空字符串。
+        effective_to: values.effective_to || undefined,
+        attributes: { ...(selected?.attributes ?? {}) },
       }
-      closeEditor()
-      await Promise.all([loadPositions(), loadDimensions()])
-    } catch (caught) {
-      setEditorError(caught instanceof Error ? caught.message : "保存失败")
+      if (selected && directEdit) {
+        const { change_reason: _reason, ...editBody } = payload
+        await positionApi.editPosition(token, selected.id, { ...editBody,
+          source_job_id: selected.source_job_id, level_code: selected.level_code, grade_code: selected.grade_code,
+          class_code: selected.class_code, sequence_code: selected.sequence_code,
+          effective_to: selected.effective_to, target_version: selected.version, edit_token: selected.edit_token })
+      } else if (selected)
+        await positionApi.createPositionVersion(token, selected.id, payload)
+      else await positionApi.createPosition(token, payload)
+      setOpen(false)
+      setEditing(false)
+      if (!directEdit && date !== values.effective_from) setDate(values.effective_from)
+      else await load()
+    } catch (e) {
+      setEditorError(e instanceof Error ? e.message : "保存失败")
     } finally {
       setSaving(false)
     }
   }
-
-  const positionColumns: ColumnsType<Position> = [
-    { title: "职位编码", dataIndex: "code", width: 160 },
-    { title: "职位名称", dataIndex: "name", width: 220 },
-    { title: "职级", dataIndex: "level_code", width: 130 },
-    { title: "职等", dataIndex: "grade_code", width: 130 },
-    { title: "职类", dataIndex: "class_code", width: 130 },
-    { title: "序列", dataIndex: "sequence_code", width: 130 },
-    {
-      title: "生效日期",
-      key: "effective_period",
-      width: 200,
-      render: (_value, record) => `${record.effective_from} 至 ${record.effective_to ?? "长期"}`,
-    },
-    { title: "版本", dataIndex: "version", width: 90 },
-    {
-      title: "状态",
-      dataIndex: "status",
-      width: 100,
-      render: (value: string) => (
-        <Tag color={value === "active" ? "success" : "default"} variant="outlined">
-          {value === "active" ? "启用" : "停用"}
-        </Tag>
-      ),
-    },
-    {
-      title: "操作",
-      key: "action",
-      width: 120,
-      render: (_value, record) => (
-        <Button type="link" disabled={!canAdmin} onClick={() => openPositionEditor(record)}>
-          新增版本
-        </Button>
-      ),
-    },
-  ]
-
-  const dimensionColumns: ColumnsType<PositionDimension> = [
-    {
-      title: "维度类型",
-      dataIndex: "dimension_type",
-      width: 120,
-      render: (value: PositionDimensionType) => (
-        <Tag color="processing" variant="outlined">{dimensionTypeLabels[value]}</Tag>
-      ),
-    },
-    { title: "维度代码", dataIndex: "code", width: 180 },
-    { title: "维度名称", dataIndex: "name", width: 200 },
-    {
-      title: "上级维度",
-      key: "parent",
-      width: 200,
-      render: (_value, record) => (
-        record.parent_dimension_type && record.parent_dimension_code
-          ? `${dimensionTypeLabels[record.parent_dimension_type]} · ${record.parent_dimension_code}`
-          : "—"
-      ),
-    },
-    { title: "显示顺序", dataIndex: "sort_order", width: 110 },
-    {
-      title: "生效日期",
-      key: "effective_period",
-      width: 200,
-      render: (_value, record) => `${record.effective_from} 至 ${record.effective_to ?? "长期"}`,
-    },
-    { title: "版本", dataIndex: "version", width: 90 },
-    {
-      title: "状态",
-      dataIndex: "status",
-      width: 100,
-      render: (value: string) => (
-        <Tag color={value === "active" ? "success" : "default"} variant="outlined">
-          {value === "active" ? "启用" : "停用"}
-        </Tag>
-      ),
-    },
-    {
-      title: "操作",
-      key: "action",
-      width: 120,
-      render: (_value, record) => (
-        <Button type="link" disabled={!canAdmin} onClick={() => openDimensionEditor(record)}>
-          新增版本
-        </Button>
-      ),
-    },
-  ]
-
-  // Requirement: ORG-PROT-001 / D-091 — 筛选区放在页签内容之内并采用扁平样式；
-  // 职位页「重置」只清空搜索词，生效日期按画板保留。
-  const renderFilters = (placeholder: string) => (
-    <FilterBar
-      layout="flat"
-      ariaLabel="职位筛选"
-      actions={(
-        <Button onClick={() => {
-          setSearchText("")
-          setPage(1)
-        }}>重置</Button>
-      )}
-    >
-      <EffectiveDatePicker label="生效日期" value={effectiveAt} onChange={changeEffectiveAt} />
-      <FilterField label="搜索">
-        <Input.Search
-          allowClear
-          aria-label="搜索职位或职务维度"
-          placeholder={placeholder}
-          value={searchText}
-          onChange={(event) => setSearchText(event.target.value)}
-        />
-      </FilterField>
-    </FilterBar>
-  )
-
-  if (forbidden) {
-    return (
-      <WorkspaceDenied
-        titleId="position-title"
-        title="职位管理"
-        message="无权查看职位管理"
-        description="请联系主管理员分配职务体系维护权限。"
-      />
-    )
-  }
-
+  const options = (type: PositionDimension["dimension_type"]) =>
+    candidates
+      .filter((d) => d.dimension_type === type && d.status === "active")
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map((d) => ({ label: `${d.name} (${d.code})`, value: d.code }))
   return (
     <WorkspaceShell
       titleId="position-title"
       title="职位管理"
-      subtitle="维护职位目录及其生效版本。职位引用职级、职等、职类和序列四类职务维度，每次调整都会按生效日期形成新版本，历史版本不被覆盖。"
+      subtitle="职位关联职务、职位分类与多个职级区间；序列在职位类中维护。"
       error={error}
-      onErrorClose={() => setError(null)}
+      actions={
+        <Button type="primary" disabled={!canAdmin} onClick={() => edit(null)}>
+          新建职位
+        </Button>
+      }
     >
-      {/* Requirement: D-091 / ORG-PROT-001 — 指标条位于页头之下、页签之上。 */}
-      <MetricStrip items={[
-        { label: "有效职位", value: positionTotal },
-        { label: "职级", value: dimensionCounts.LEVEL },
-        { label: "职等", value: dimensionCounts.GRADE },
-        { label: "职类", value: dimensionCounts.CLASS },
-        { label: "序列", value: dimensionCounts.SEQUENCE },
-      ]} />
-      <Tabs
-        activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as "positions" | "dimensions")}
-        items={[
+      {confirmContext}
+      <Space wrap>
+        <label>
+          按日期查看
+          <Input
+            type="date"
+            aria-label="按日期查看"
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value)
+              setPage(1)
+            }}
+          />
+        </label>
+        <Input.Search
+          aria-label="搜索当前页职位"
+          placeholder="搜索当前页职位名称或编号"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Button
+          onClick={() =>
+            downloadCsv(
+              "职位导入模板.csv",
+              "code,name,duty_code,subclass_code,grade_ranges,status,effective_from,change_reason,notes\r\n",
+            )
+          }
+        >
+          下载模板
+        </Button>
+        {canAdmin && (
+          <PositionDataImport
+            token={token}
+            kind="jobs"
+            onDone={() => void load()}
+          />
+        )}
+      </Space>
+      <Table<Position>
+        rowKey="id"
+        loading={busy}
+        dataSource={rows.filter((p) =>
+          `${p.name} ${p.code}`.toLowerCase().includes(search.toLowerCase()),
+        )}
+        scroll={{ x: 1000 }}
+        pagination={{
+          current: page,
+          pageSize: 20,
+          total,
+          onChange: setPage,
+          showSizeChanger: false,
+        }}
+        columns={[
+          { title: "编号", dataIndex: "code" },
           {
-            key: "positions",
-            label: "职位列表",
-            children: (
-              <>
-                {renderFilters("搜索职位名称或编码")}
-                <div className="tab-actions">
-                  <Button
-                    type="primary"
-                    disabled={!canAdmin}
-                    onClick={() => openPositionEditor()}
-                  >
-                    新建职位
-                  </Button>
-                </div>
-                <DataTable<Position>
-                  rowKey="id"
-                  loading={loading}
-                  dataSource={[...visiblePositions]}
-                  scroll={{ x: 1180 }}
-                  columns={positionColumns}
-                  emptyText="没有符合条件的职位"
-                  pagination={{
-                    current: page,
-                    pageSize: POSITION_PAGE_SIZE,
-                    total: positionTotal,
-                    showSizeChanger: false,
-                    showTotalLabel: "个职位",
-                    onChange: (next) => setPage(next),
-                  }}
-                />
-              </>
+            title: "职位名称",
+            render: (_, p) => (
+              <Button
+                type="link"
+                onClick={() => {
+                  setSelected(p)
+                  setOpen(true)
+                  setEditing(false)
+                  setEditorError(null)
+                }}
+              >
+                {p.name}
+              </Button>
             ),
           },
+          { title: "职务", render: (_, p) => name("DUTY", p.duty_code) },
           {
-            key: "dimensions",
-            label: "职务维度",
-            children: (
-              <>
-                {renderFilters("搜索维度名称或代码")}
-                <div className="tab-actions">
-                  <Button
-                    type="primary"
-                    disabled={!canAdmin}
-                    onClick={() => openDimensionEditor()}
-                  >
-                    新建职务维度
-                  </Button>
-                </div>
-                <DataTable<PositionDimension>
-                  rowKey="id"
-                  loading={dimensionLoading}
-                  dataSource={[...visibleDimensions]}
-                  scroll={{ x: 1180 }}
-                  columns={dimensionColumns}
-                  emptyText="没有符合条件的职务维度"
-                  pagination={{
-                    pageSize: DIMENSION_PAGE_SIZE,
-                    showSizeChanger: false,
-                    showTotalLabel: "个职务维度",
-                  }}
-                />
-              </>
-            ),
+            title: "职位族 / 职位类（序列） / 职位子类",
+            render: (_, p) => recordPath(p),
+          },
+          { title: "职级 / 职等区间", render: (_, p) => ranges(p) },
+          {
+            title: "状态",
+            render: (_, p) => (p.status === "active" ? "启用" : "停用"),
           },
         ]}
       />
-
-      <Modal
-        destroyOnHidden
-        width={760}
-        title={editor?.kind === "dimension"
-          ? (editor.record ? "新增职务维度版本" : "新建职务维度")
-          : (editor?.record ? "新增职位版本" : "新建职位")}
-        open={editor !== null}
-        okText="保存"
-        confirmLoading={saving}
-        onOk={() => form.submit()}
-        onCancel={closeEditor}
+      <Drawer
+        title={
+          editing ? (directEdit ? "编辑职位" : selected ? "新增职位版本" : "新建职位") : selected?.name
+        }
+        open={open}
+        size="min(880px, 100vw)"
+        onClose={() => leaveEditor(true)}
+        extra={
+          editing ? (
+            <Space>
+              <Button disabled={saving} onClick={() => leaveEditor(false)}>
+                取消
+              </Button>
+              <Button
+                type="primary"
+                loading={saving}
+                disabled={candidateBusy || !candidateReady}
+                onClick={() => form.submit()}
+              >
+                保存
+              </Button>
+            </Space>
+          ) : (
+            <Space>
+            <Button disabled={!canAdmin || !selected?.edit_token || Boolean(selected?.effective_to && selected.effective_to < today())} onClick={() => edit(selected, true)}>编辑</Button>
+            <Button disabled={!canAdmin} onClick={() => edit(selected)}>
+              新增版本
+            </Button>
+            </Space>
+          )
+        }
       >
-        {editorError && (
-          <Alert closable={{ onClose: () => setEditorError(null) }} type="error" showIcon title={editorError} />
-        )}
-        <Form
-          form={form}
-          layout="vertical"
-          requiredMark={false}
-          initialValues={editorValues}
-          onFinish={(values) => void save(values)}
-        >
-          {editor?.kind === "position" && (
-            <>
-              <Divider titlePlacement="left" plain>职位标识</Divider>
-              {editor.record ? (
-                <Typography.Paragraph type="secondary">
-                  稳定编码：{editor.record.code}（版本不修改编码）
-                </Typography.Paragraph>
-              ) : (
-                <Form.Item
-                  label="职位编码"
-                  name="code"
-                  rules={[
-                    { required: true, message: "请输入职位编码" },
-                    { pattern: CODE_PATTERN, message: "使用大写字母、数字、点、下划线或短横线，最多 50 位" },
-                  ]}
-                >
-                  <Input placeholder="例如 JOB_001" />
-                </Form.Item>
-              )}
-              <Form.Item label="职位名称" name="name" rules={[{ required: true, message: "请输入职位名称" }]}>
-                <Input placeholder="例如 高级后端工程师" />
-              </Form.Item>
-              <Divider titlePlacement="left" plain>所属维度</Divider>
-              <Form.Item label="职级" name="level_code" rules={[{ required: true, message: "请选择职级" }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择职级"
-                  options={dimensionOptions.LEVEL}
-                />
-              </Form.Item>
-              <Form.Item label="职等" name="grade_code" rules={[{ required: true, message: "请选择职等" }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择职等"
-                  options={dimensionOptions.GRADE}
-                />
-              </Form.Item>
-              <Form.Item label="职类" name="class_code" rules={[{ required: true, message: "请选择职类" }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择职类"
-                  options={dimensionOptions.CLASS}
-                />
-              </Form.Item>
-              <Form.Item label="序列" name="sequence_code" rules={[{ required: true, message: "请选择序列" }]}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择序列"
-                  options={dimensionOptions.SEQUENCE}
-                />
-              </Form.Item>
-              <Divider titlePlacement="left" plain>生效与变更</Divider>
-              <Form.Item label="状态" name="status" rules={[{ required: true, message: "请选择状态" }]}>
-                <Select options={statusOptions} />
-              </Form.Item>
-              <Form.Item
-                label="生效日期"
-                name="effective_from"
-                rules={[
-                  { required: true, message: "请选择生效日期" },
-                  ...(editorRecord ? [{
-                    validator: (_rule: unknown, value: string | undefined) => (
-                      value && value <= editorRecord.effective_from
-                        ? Promise.reject(new Error(`新版本生效日期必须晚于 ${editorRecord.effective_from}`))
-                        : Promise.resolve()
-                    ),
-                  }] : []),
-                ]}
-              >
-                <Input type="date" />
-              </Form.Item>
-              <Form.Item
-                label="失效日期"
-                name="effective_to"
-                dependencies={["effective_from"]}
-                rules={[{
-                  validator: (_rule: unknown, value: string | undefined) => {
-                    const effectiveFrom = readString(
-                      { effective_from: form.getFieldValue("effective_from") },
-                      "effective_from",
-                    )
-                    return value && effectiveFrom && value < effectiveFrom
+        {editorError && <Alert type="error" showIcon title={editorError} />}
+        {!editing && selected ? (
+          <Descriptions
+            column={1}
+            items={[
+              { key: "code", label: "编号", children: selected.code },
+              {
+                key: "duty",
+                label: "职务",
+                children: name("DUTY", selected.duty_code),
+              },
+              {
+                key: "path",
+                label: "职位分类",
+                children: recordPath(selected),
+              },
+              {
+                key: "range",
+                label: "职级 / 职等区间",
+                children: ranges(selected),
+              },
+              {
+                key: "date",
+                label: "生效日期",
+                children: selected.effective_from,
+              },
+              { key: "notes", label: "备注", children: selected.notes },
+            ]}
+          />
+        ) : (
+          <Form
+            form={form}
+            layout="vertical"
+            onValuesChange={() => setDirty(true)}
+            onFinish={(v) => void save(v)}
+          >
+            <Form.Item
+              label="职位编号"
+              name="code"
+              rules={[{ required: !selected || directEdit }]}
+            >
+              <Input disabled={!!selected && !directEdit} />
+            </Form.Item>
+            <Form.Item
+              label="职位名称"
+              name="name"
+              rules={[{ required: true }]}
+            >
+              <Input />
+            </Form.Item>
+            <Form.Item
+              label="生效日期"
+              name="effective_from"
+              rules={[
+                { required: true },
+                {
+                  validator: (_, v) =>
+                    !directEdit && selected && v <= selected.effective_from
+                      ? Promise.reject(new Error("新版本日期必须晚于现有版本"))
+                      : Promise.resolve(),
+                },
+              ]}
+            >
+              <Input type="date" disabled={directEdit} />
+            </Form.Item>
+            <Form.Item
+              label="失效日期"
+              name="effective_to"
+              dependencies={["effective_from"]}
+              rules={[
+                {
+                  validator: (_, v) =>
+                    v && v < form.getFieldValue("effective_from")
                       ? Promise.reject(new Error("失效日期不能早于生效日期"))
-                      : Promise.resolve()
-                  },
-                }]}
-              >
-                <Input type="date" />
-              </Form.Item>
-              <Form.Item label="变更原因" name="change_reason" rules={[{ required: true, message: "请填写变更原因" }]}>
-                <Input.TextArea rows={2} placeholder="说明本次调整原因，后端按此记录版本审计" />
-              </Form.Item>
-              <Form.Item label="备注" name="notes">
-                <Input.TextArea rows={2} />
-              </Form.Item>
-            </>
-          )}
-          {editor?.kind === "dimension" && (
-            <>
-              <Divider titlePlacement="left" plain>维度标识</Divider>
-              {editor.record ? (
-                <Typography.Paragraph type="secondary">
-                  稳定编码：{dimensionTypeLabels[editor.record.dimension_type]} · {editor.record.code}
-                  （版本不修改编码）
-                </Typography.Paragraph>
-              ) : (
+                      : Promise.resolve(),
+                },
+              ]}
+            >
+              <Input type="date" disabled={directEdit} />
+            </Form.Item>
+            <Form.Item
+              label="职务"
+              name="duty_code"
+              rules={[{ required: true }]}
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                loading={candidateBusy}
+                options={options("DUTY")}
+              />
+            </Form.Item>
+            <Form.Item
+              label="职位子类"
+              name="subclass_code"
+              rules={[{ required: true }]}
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                loading={candidateBusy}
+                options={options("SUBCATEGORY")}
+              />
+            </Form.Item>
+            <Typography.Paragraph type="secondary">
+              分类路径：{path(subclass, candidates)}
+            </Typography.Paragraph>
+            <Form.List name="grade_ranges">
+              {(fields, { add, remove }) => (
                 <>
-                  <Form.Item label="维度类型" name="dimension_type" rules={[{ required: true, message: "请选择维度类型" }]}>
-                    <Select options={dimensionTypeOptions} />
-                  </Form.Item>
-                  <Form.Item
-                    label="维度代码"
-                    name="code"
-                    rules={[
-                      { required: true, message: "请输入维度代码" },
-                      { pattern: CODE_PATTERN, message: "使用大写字母、数字、点、下划线或短横线，最多 50 位" },
-                    ]}
-                  >
-                    <Input placeholder="例如 LEVEL_06" />
-                  </Form.Item>
+                  <Typography.Title level={5}>职级与职等区间</Typography.Title>
+                  {fields.map((field) => (
+                    <Space key={field.key} wrap align="start">
+                      <Form.Item
+                        name={[field.name, "level_code"]}
+                        label="职级"
+                        rules={[{ required: true }]}
+                      >
+                        <Select
+                          style={{ width: 160 }}
+                          options={options("LEVEL")}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name={[field.name, "grade_min_code"]}
+                        label="职等下限"
+                        rules={[{ required: true }]}
+                      >
+                        <Select
+                          style={{ width: 160 }}
+                          options={options("GRADE")}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        name={[field.name, "grade_max_code"]}
+                        label="职等上限"
+                        rules={[{ required: true }]}
+                      >
+                        <Select
+                          style={{ width: 160 }}
+                          options={options("GRADE")}
+                        />
+                      </Form.Item>
+                      <Button onClick={() => remove(field.name)}>
+                        移除区间
+                      </Button>
+                    </Space>
+                  ))}
+                  <Button onClick={() => add()}>添加职级区间</Button>
                 </>
               )}
-              <Form.Item label="维度名称" name="name" rules={[{ required: true, message: "请输入维度名称" }]}>
-                <Input placeholder="例如 六级" />
-              </Form.Item>
-              <Divider titlePlacement="left" plain>层级与顺序</Divider>
-              <Form.Item label="上级维度" name="parent_reference">
-                <Select
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  placeholder="选择上级维度（可选）"
-                  options={parentOptions.filter((option) => (
-                    !editorDimension
-                    || option.value !== `${editorDimension.dimension_type}:${editorDimension.code}`
-                  ))}
-                />
-              </Form.Item>
-              <Form.Item name="parent_dimension_type" hidden><Input /></Form.Item>
-              <Form.Item name="parent_dimension_code" hidden><Input /></Form.Item>
-              <Form.Item label="显示顺序" name="sort_order" rules={[{ required: true, message: "请输入显示顺序" }]}>
-                <InputNumber min={0} precision={0} style={{ width: "100%" }} />
-              </Form.Item>
-              <Divider titlePlacement="left" plain>生效与变更</Divider>
-              <Form.Item label="状态" name="status" rules={[{ required: true, message: "请选择状态" }]}>
-                <Select options={statusOptions} />
-              </Form.Item>
-              <Form.Item
-                label="生效日期"
-                name="effective_from"
-                rules={[
-                  { required: true, message: "请选择生效日期" },
-                  ...(editorDimension ? [{
-                    validator: (_rule: unknown, value: string | undefined) => (
-                      value && value <= editorDimension.effective_from
-                        ? Promise.reject(new Error(`新版本生效日期必须晚于 ${editorDimension.effective_from}`))
-                        : Promise.resolve()
-                    ),
-                  }] : []),
+            </Form.List>
+            <Form.Item label="状态" name="status">
+              <Select
+                options={[
+                  { value: "active", label: "启用" },
+                  { value: "inactive", label: "停用" },
                 ]}
-              >
-                <Input type="date" />
-              </Form.Item>
-              <Form.Item
-                label="失效日期"
-                name="effective_to"
-                dependencies={["effective_from"]}
-                rules={[{
-                  validator: (_rule: unknown, value: string | undefined) => {
-                    const effectiveFrom = readString(
-                      { effective_from: form.getFieldValue("effective_from") },
-                      "effective_from",
-                    )
-                    return value && effectiveFrom && value < effectiveFrom
-                      ? Promise.reject(new Error("失效日期不能早于生效日期"))
-                      : Promise.resolve()
-                  },
-                }]}
-              >
-                <Input type="date" />
-              </Form.Item>
-              <Form.Item label="变更原因" name="change_reason" rules={[{ required: true, message: "请填写变更原因" }]}>
-                <Input.TextArea rows={2} placeholder="说明本次调整原因，后端按此记录版本审计" />
-              </Form.Item>
-              <Form.Item label="备注" name="notes">
-                <Input.TextArea rows={2} />
-              </Form.Item>
-            </>
-          )}
-        </Form>
-      </Modal>
+              />
+            </Form.Item>
+            {!directEdit && <Form.Item
+              label="变更原因"
+              name="change_reason"
+              rules={[{ required: true, whitespace: true }]}
+            >
+              <Input.TextArea />
+            </Form.Item>}
+            <Form.Item label="备注" name="notes">
+              <Input.TextArea />
+            </Form.Item>
+          </Form>
+        )}
+      </Drawer>
     </WorkspaceShell>
   )
 }

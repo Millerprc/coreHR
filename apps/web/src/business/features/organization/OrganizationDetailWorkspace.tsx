@@ -6,7 +6,6 @@ import {
   Button,
   Descriptions,
   Empty,
-  Popconfirm,
   Skeleton,
   Space,
   Table,
@@ -16,10 +15,9 @@ import {
 } from "antd"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { ApiClientError } from "../../client"
 import { EffectiveDatePicker } from "../../components/EffectiveDatePicker"
-import { command, organizationApi } from "./api"
-import { OrganizationVersionDrawer } from "./OrganizationVersionDrawer"
+import { command, organizationApi, organizationDirectory } from "./api"
+import { OrganizationInlineEditor } from "./OrganizationInlineEditor"
 import { localDate, treeAsOf, viewDateText } from "./view-date"
 import type {
   DirectoryOption,
@@ -55,6 +53,7 @@ interface OrganizationDetailData {
   readonly organizations: readonly OrganizationOption[]
   readonly path: readonly OrganizationOption[]
   readonly legalEntities: readonly DirectoryOption[]
+  readonly people: readonly DirectoryOption[]
 }
 
 
@@ -107,7 +106,12 @@ export function OrganizationDetailWorkspace({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [editorIntent, setEditorIntent] = useState<"change" | "disable" | null>(null)
+  const [editor, setEditor] = useState<{
+    mode: "edit" | "change" | "future" | "cancel"; event?: OrganizationEvent
+    initial: Record<string, unknown>; current: Organization
+    people: readonly DirectoryOption[]; legalEntities: readonly DirectoryOption[]
+    organizations: readonly OrganizationOption[]
+  } | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [eventPage, setEventPage] = useState(1)
   const requestSequence = useRef(0)
@@ -118,18 +122,19 @@ export function OrganizationDetailWorkspace({
     setLoading(true)
     setError(null)
     try {
-      const [detail, relations, events, types, tree, legalEntityPage] = await Promise.all([
+      const [detail, relations, events, types, tree, legalEntities, people] = await Promise.all([
         organizationApi.organization(token, organizationId, effectiveAt),
         organizationApi.relations(token, organizationId, effectiveAt),
         organizationApi.events(token, organizationId, 50, (eventPage - 1) * 50),
         organizationApi.types(token),
         // Requirement: D-103 — 详情页的部门路径同样按查看时点读取组织树。
-        organizationApi.tree(token, treeAsOf(effectiveAt)),
-        organizationApi.legalEntities(token),
+        organizationApi.tree(token, effectiveAt > localDate() ? undefined : treeAsOf(effectiveAt)),
+        organizationDirectory(token, "legal-entities"),
+        organizationDirectory(token, "persons"),
       ])
       if (currentRequest !== requestSequence.current) return
       const treeData = flattenTree(tree, organizationId)
-      const linkedLegalEntities = legalEntityPage.items.filter((item) => (
+      const linkedLegalEntities = legalEntities.filter((item) => (
         relations.legal_entity_ids.includes(item.id)
       ))
       setData({
@@ -141,6 +146,7 @@ export function OrganizationDetailWorkspace({
         organizations: treeData.organizations,
         path: treeData.path,
         legalEntities: linkedLegalEntities,
+        people,
       })
     } catch (caught) {
       if (currentRequest !== requestSequence.current) return
@@ -173,39 +179,76 @@ export function OrganizationDetailWorkspace({
     changeEffectiveAt(localDate())
   }
 
-  async function saveVersion(body: Record<string, unknown>): Promise<void> {
-    if (!data) return
+  async function openEditor(mode: "edit" | "change" | "future" | "cancel", event?: OrganizationEvent, disable = false): Promise<void> {
     setSaving(true)
     setError(null)
     try {
-      await organizationApi.scheduleVersion(token, organizationId, body)
-      setEditorIntent(null)
-      setRefreshKey((current) => current + 1)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "组织变更保存失败")
-      if (caught instanceof ApiClientError && caught.status === 409) {
-        setRefreshKey((current) => current + 1)
+      const at = event?.effective_date ?? localDate()
+      const [current, relations, tree, people, legalEntities] = await Promise.all([
+        organizationApi.organization(token, organizationId, at),
+        organizationApi.relations(token, organizationId, at),
+        // 2026-11-18：未来变更可编辑，但组织树接口只接受当前/历史，候选用当前树。
+        organizationApi.tree(token, at > localDate() ? undefined : treeAsOf(at)),
+        mode === "cancel" ? Promise.resolve([]) : organizationDirectory(token, "persons"),
+        mode === "cancel" ? Promise.resolve([]) : organizationDirectory(token, "legal-entities"),
+      ])
+      if (event) {
+        // 原列表可能已过期；不能用新并发令牌包裹旧payload覆盖别人的修改。
+        const eventId = event.id
+        const latestEvent = current.planned_events.find((item) => item.id === eventId && item.status === "planned")
+        if (!latestEvent || latestEvent.effective_date <= localDate()) throw new Error("该未来版本已变化，请刷新详情后重试")
+        event = latestEvent
       }
-    } finally {
-      setSaving(false)
-    }
+      setEditor({ mode, event, current, people, legalEntities,
+        organizations: flattenTree(tree, organizationId).organizations.filter((v) => v.id !== organizationId),
+        initial: { ...current, ...(event?.payload ?? {}),
+          legal_entity_ids: event?.payload.legal_entity_ids ?? relations.legal_entity_ids,
+          leader_person_ids: event?.payload.leader_person_ids ?? relations.leader_person_ids,
+          // ORG-HRG-20261119: 空数组明确清空，未提供时保留该生效日期的关联。
+          hrg_person_ids: event?.payload.hrg_person_ids ?? relations.hrg_person_ids ?? [],
+          effective_date: mode === "change" ? "" : event?.effective_date ?? current.effective_from,
+          status: disable ? "inactive" : current.status,
+          change_reason: "",
+        },
+      })
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "编辑信息加载失败")
+    } finally { setSaving(false) }
   }
 
-  async function cancelEvent(event: OrganizationEvent): Promise<void> {
-    setSaving(true)
-    setError(null)
+  async function saveEditor(values: Record<string, unknown>): Promise<void> {
+    if (!editor) return
+    setSaving(true); setError(null)
     try {
-      await organizationApi.cancelEvent(
-        token,
-        event.id,
-        command(event.expected_version + 1, "取消未来组织变更"),
-      )
+      const cmd = command(editor.current.aggregate_version ?? editor.current.version, String(values.change_reason ?? "").trim())
+      // ORG-HRG-20261119: 追加变更但未改HRG时省略，避免覆盖目标日期已有的HRG计划。
+      const unchangedHrg = values.__hrgTouched !== true
+      const fields = { name: values.name, organization_type_id: values.organization_type_id,
+        parent_organization_id: values.parent_organization_id ?? null,
+        country_code: values.country_code || null,
+        legal_entity_ids: values.legal_entity_ids ?? [], leader_person_ids: values.leader_person_ids ?? [],
+        ...(editor.mode === "change" && unchangedHrg ? {} : { hrg_person_ids: values.hrg_person_ids ?? [] }),
+        command: cmd,
+      }
+      if (editor.mode === "cancel" && editor.event) await organizationApi.cancelEvent(token, editor.event.id, cmd)
+      else if (editor.mode === "change") await organizationApi.scheduleVersion(token, organizationId, {
+        ...fields, effective_date: values.effective_date, status: values.status,
+      })
+      else {
+        // ORG-EDIT-REASON-20261118: the server supplies the system audit reason for edits.
+        const editCommand = { expected_version: cmd.expected_version, idempotency_key: cmd.idempotency_key }
+        const body = { ...fields, edit_token: editor.current.edit_token,
+          command: editCommand,
+          target_version: editor.event ? editor.event.expected_version + 1 : editor.current.version }
+        if (editor.event) await organizationApi.editEvent(token, editor.event.id, body)
+        else await organizationApi.correctVersion(token, organizationId, body)
+      }
+      setEditor(null)
       setRefreshKey((current) => current + 1)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "取消未来变更失败")
-    } finally {
-      setSaving(false)
-    }
+      // 2026-11-18：拒绝或并发冲突保留输入，不刷新卸载表单，不静默重试覆盖他人修改。
+      setError(caught instanceof Error ? caught.message : "组织保存失败")
+    } finally { setSaving(false) }
   }
 
   if (loading && !data) {
@@ -227,7 +270,7 @@ export function OrganizationDetailWorkspace({
     ? data.path.map((item) => item.name).join(" / ")
     : detail.name
 
-  // Requirement: ORG-PROT-002 — 已确认的详情原型使用独立标签页、信息/记录页签和抽屉式变更。
+  // 2026-11-18：详情承载于当前页侧窗，编辑/变更复用原位字段，不嵌套新抽屉。
   return (
     <section className="organization-detail-page" aria-labelledby="organization-detail-title">
       <div className="organization-detail-hero">
@@ -244,14 +287,15 @@ export function OrganizationDetailWorkspace({
             <Typography.Text>部门路径：{pathText}</Typography.Text>
           </Space>
         </div>
-        {canAdmin && (
+        {canAdmin && !editor && (
           <Space wrap>
-            <Button onClick={() => setEditorIntent("change")}>添加变更</Button>
+            {viewingCurrent && <Button disabled={saving} onClick={() => void openEditor("edit")}>编辑</Button>}
+            <Button disabled={saving} onClick={() => void openEditor("change")}>添加变更</Button>
             <Button
               danger
               autoInsertSpace={false}
               disabled={detail.status !== "active"}
-              onClick={() => setEditorIntent("disable")}
+              onClick={() => void openEditor("change", undefined, true)}
             >停用</Button>
           </Space>
         )}
@@ -259,7 +303,12 @@ export function OrganizationDetailWorkspace({
 
       {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
 
-      <Tabs
+      {editor ? <OrganizationInlineEditor
+        mode={editor.mode} initial={editor.initial} types={data.types}
+        organizations={editor.organizations} people={editor.people} legalEntities={editor.legalEntities}
+        saving={saving} error={error} onSave={saveEditor}
+        onCancel={() => { setEditor(null); setError(null) }}
+      /> : <Tabs
         items={[
           {
             key: "information",
@@ -288,6 +337,14 @@ export function OrganizationDetailWorkspace({
                     <Descriptions.Item label="部门层级">{data.path.length ? `${data.path.length}级` : "—"}</Descriptions.Item>
                     <Descriptions.Item label="部门编号">{detail.code}</Descriptions.Item>
                     <Descriptions.Item label="法人公司">{legalEntityNames}</Descriptions.Item>
+                    <Descriptions.Item label="部门负责人">{data.relations.leader_person_ids.map((id) => {
+                      const person = data.people.find((item) => item.id === id)
+                      return person ? directoryName(person) : id
+                    }).join("、") || "未设置"}</Descriptions.Item>
+                    <Descriptions.Item label="HRG">{(data.relations.hrg_person_ids ?? []).map((id) => {
+                      const person = data.people.find((item) => item.id === id)
+                      return person ? directoryName(person) : id
+                    }).join("、") || "未设置"}</Descriptions.Item>
                     <Descriptions.Item label="国家或地区">{detail.country_code ?? "未设置"}</Descriptions.Item>
                     <Descriptions.Item label="状态">{detail.status === "active" ? "启用" : "停用"}</Descriptions.Item>
                   </Descriptions>
@@ -323,10 +380,11 @@ export function OrganizationDetailWorkspace({
                     title: "操作",
                     key: "action",
                     width: 100,
-                    render: (_, event) => canAdmin && event.status === "planned" ? (
-                      <Popconfirm title="确认取消这条未来变更？" onConfirm={() => void cancelEvent(event)}>
-                        <Button type="link" danger loading={saving}>取消</Button>
-                      </Popconfirm>
+                    render: (_, event) => canAdmin && event.status === "planned" && event.effective_date > localDate() && event.event_type === "VERSION_CHANGE" ? (
+                      <Space>
+                        <Button type="link" disabled={saving} onClick={() => void openEditor("future", event)}>编辑</Button>
+                        <Button type="link" danger disabled={saving} onClick={() => void openEditor("cancel", event)}>撤销</Button>
+                      </Space>
                     ) : "—",
                   },
                 ]}
@@ -334,19 +392,7 @@ export function OrganizationDetailWorkspace({
             ),
           },
         ]}
-      />
-
-      <OrganizationVersionDrawer
-        open={editorIntent !== null}
-        mode="version"
-        current={detail}
-        types={data.types}
-        organizations={data.organizations}
-        saving={saving}
-        initialStatus={editorIntent === "disable" ? "inactive" : undefined}
-        onClose={() => setEditorIntent(null)}
-        onSave={saveVersion}
-      />
+      />}
     </section>
   )
 }

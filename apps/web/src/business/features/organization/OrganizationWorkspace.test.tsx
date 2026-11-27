@@ -1,7 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { OrganizationWorkspace } from "./OrganizationWorkspace"
@@ -100,6 +100,7 @@ describe("OrganizationWorkspace", () => {
           bp_membership_ids: [],
         })
       }
+      if (path.includes("/events?")) return Response.json({ items: [], total: 0 })
       if (path.endsWith("/cost-centers")) return Response.json([])
       if (path.includes("/cost-allocation")) {
         return Response.json({ code: "COST_ALLOCATION_NOT_FOUND", message: "没有分摊" }, { status: 404 })
@@ -142,11 +143,13 @@ describe("OrganizationWorkspace", () => {
     expect(screen.getByRole("button", { name: "添加变更" })).toBeDisabled()
 
     fireEvent.click(screen.getAllByText("查看")[0])
-    expect(openDetail).toHaveBeenCalledWith(
-      expect.stringMatching(/^#organization\/30000000-0000-0000-0000-000000000001\?effective_at=\d{4}-\d{2}-\d{2}$/),
-      "_blank",
-      "noopener,noreferrer",
-    )
+    const drawer = await screen.findByRole("dialog")
+    expect(within(drawer).getByText("部门详情")).toBeInTheDocument()
+    expect(await within(drawer).findByRole("heading", { name: "合成集团" })).toBeInTheDocument()
+    expect(openDetail).not.toHaveBeenCalled()
+    expect(within(drawer).getByRole("tab", { name: "组织信息" })).toBeInTheDocument()
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
 
     fireEvent.change(screen.getByPlaceholderText("搜索部门名称或编号"), {
       target: { value: "不存在" },
@@ -171,6 +174,21 @@ describe("OrganizationWorkspace", () => {
       expect.any(Object),
     )
     expect(screen.getByRole("button", { name: "添加变更" })).toBeEnabled()
+    const tree = screen.getByRole("tree")
+    expect(tree.querySelectorAll('[draggable="true"]')).toHaveLength(1)
+  })
+
+  it("does not allow dragging for a non-administrator or in historical view", async () => {
+    organizationFetchMock()
+    const { rerender } = render(<OrganizationWorkspace token="synthetic-token" canAdmin={false} />)
+    fireEvent.click(await screen.findByRole("tab", { name: "组织架构树" }))
+    expect(await screen.findByRole("tree")).toBeInTheDocument()
+    expect(screen.getByRole("tree").querySelector('[draggable="true"]')).toBeNull()
+    rerender(<OrganizationWorkspace token="synthetic-token" canAdmin />)
+    expect(screen.getByRole("tree").querySelectorAll('[draggable="true"]')).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText("查看日期"), { target: { value: "2020-01-01" } })
+    await screen.findByText("截至 2020-01-01 的组织树")
+    expect(screen.getByRole("tree").querySelector('[draggable="true"]')).toBeNull()
   })
 
   it("redraws the organization tree for a historical viewing date", async () => {
