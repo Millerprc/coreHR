@@ -28,7 +28,7 @@ async def employee(db, phone=None, *, active=True):
     return person
 
 
-async def test_employee_uses_phone_not_internal_name_and_cannot_admin(monkeypatch, db_session, business_client):
+async def test_employee_uses_phone_not_internal_name_and_cannot_admin(monkeypatch, db_session, business_client, synthetic_personnel_keys):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("COREHR_ROSTER_DEMO_ENABLED", "true")
     phone = "13000002311"
@@ -57,7 +57,7 @@ async def test_employee_uses_phone_not_internal_name_and_cannot_admin(monkeypatc
     assert (await business_client.get(mine, headers=headers)).status_code == 401
 
 
-async def test_demo_account_provision_skips_unsafe_and_is_idempotent(monkeypatch, db_session):
+async def test_demo_account_provision_skips_unsafe_and_is_idempotent(monkeypatch, db_session, synthetic_personnel_keys):
     monkeypatch.setenv("APP_ENV","development")
     monkeypatch.setenv("COREHR_ROSTER_DEMO_ENABLED","true")
     db = db_session
@@ -100,7 +100,7 @@ async def test_disabled_without_explicit_dev_env(monkeypatch, db_session):
         await provision(db_session, apply=True)
 
 
-async def test_terminated_or_rebound_employee_loses_existing_demo_session(monkeypatch, db_session):
+async def test_terminated_or_rebound_employee_loses_existing_demo_session(monkeypatch, db_session, synthetic_personnel_keys):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("COREHR_ROSTER_DEMO_ENABLED", "true")
     db = db_session

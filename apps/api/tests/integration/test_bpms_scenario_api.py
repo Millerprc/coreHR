@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
+from enterprise_support import requires_enterprise
 from hris.modules.bpms.models import BPMSSubmission
 from hris.modules.platform.models import UserAccount
 from hris.modules.platform.task_models import BackgroundTask
@@ -57,6 +58,7 @@ async def approve(client, path, headers):
 
 
 @pytest.mark.parametrize("scene,future", [("contract_signing", False), ("contract_renewal", False), ("contract_signing", True)])
+@requires_enterprise
 async def test_contract_http_signing_and_due_worker(business_client, db_session, admin_token, monkeypatch, scene, future):
     service, person, values = await seed(db_session, admin_token)
     today = service._business_today()
@@ -94,6 +96,7 @@ async def test_contract_http_signing_and_due_worker(business_client, db_session,
     assert contract.metadata_payload["simulated_signature"]["simulation_only"] is True
 
 
+@requires_enterprise
 async def test_preboarding_and_onboarding_are_distinct_http_flows(business_client, db_session, admin_token):
     service, person, values = await seed(db_session, admin_token)
     values["planned_start_date"] = service._business_today().isoformat()
@@ -109,6 +112,7 @@ async def test_preboarding_and_onboarding_are_distinct_http_flows(business_clien
 
 
 @pytest.mark.parametrize("scene", ["confirmation", "transfer", "secondment", "concurrent_assignment", "termination", "handover", "intern_conversion", "outsource_conversion"])
+@requires_enterprise
 async def test_other_lifecycle_templates_execute(business_client, db_session, admin_token, scene):
     service, person, values = await seed(db_session, admin_token)
     old, _ = await add_employment(db_session, person, values, service._business_today()-timedelta(days=20))
@@ -118,6 +122,7 @@ async def test_other_lifecycle_templates_execute(business_client, db_session, ad
     assert result["business_status"] == "completed"
 
 
+@requires_enterprise
 async def test_hidden_effective_date_has_no_derived_metadata_leak(business_client, db_session, admin_token):
     service, person, values = await seed(db_session, admin_token)
     old, _ = await add_employment(db_session, person, values, service._business_today()-timedelta(days=20))

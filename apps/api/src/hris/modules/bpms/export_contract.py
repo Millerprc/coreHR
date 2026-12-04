@@ -11,6 +11,14 @@ from pathlib import Path
 from .schemas import BPMSDefinition
 
 
+#: 生成物落在 apps/web/src 下，受版权守卫管辖，因此生成器必须自己把声明写进产物。
+#: 与 scripts/check-license-header.mjs 的模板逐字一致；改这里就要同步重新生成产物。
+LICENSE_HEADER = (
+    "// Copyright (c) 2026 coreHR 项目贡献者\n"
+    "// 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。"
+)
+
+
 def typescript(schema: dict) -> str:
     if "$ref" in schema:
         return schema["$ref"].split("/")[-1]
@@ -35,7 +43,7 @@ def typescript(schema: dict) -> str:
 
 def render() -> tuple[str, str]:
     schema = BPMSDefinition.model_json_schema()
-    sections = ["// BPMS-20261201: GENERATED from Pydantic. Do not edit manually."]
+    sections = [LICENSE_HEADER, "// BPMS-20261201: GENERATED from Pydantic. Do not edit manually."]
     for name, definition in schema.get("$defs", {}).items():
         sections.append(f"export type {name} = {typescript(definition)};")
     sections.append(f"export type BPMSDefinition = {typescript(schema)};")

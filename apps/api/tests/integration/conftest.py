@@ -1,8 +1,10 @@
 # Copyright (c) 2026 coreHR 项目贡献者
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import json
 import os
-from collections.abc import AsyncIterator
+from base64 import urlsafe_b64encode
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,6 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from hris.business_main import create_business_app
+from hris.core.config import get_settings
 from hris.core.database import get_db
 from hris.modules.platform.models import (
     Permission,
@@ -35,6 +38,30 @@ def test_database_url() -> str:
     if "test" not in database_name.casefold():
         raise RuntimeError("TEST_DATABASE_URL must point to a dedicated test database")
     return value
+
+
+@pytest.fixture
+def synthetic_personnel_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Inject a purely synthetic personnel sensitive-field key set.
+
+    Sensitive fields (mobile numbers, IDs, …) are digested and encrypted with a key.
+    Without a key, `protector_from_settings` raises `SensitiveDataError` and the
+    whole test errors out — including on CI, which intentionally provides no real key.
+
+    The key below is derived from a fixed byte sequence and is used only by tests;
+    it is unrelated to any real data and must never be reused outside the test suite.
+    """
+    encryption_key = urlsafe_b64encode(bytes(range(32))).decode()
+    search_key = urlsafe_b64encode(bytes(reversed(range(32)))).decode()
+    monkeypatch.setenv(
+        "COREHR_PERSONNEL_ENCRYPTION_KEYS",
+        json.dumps({"synthetic-v1": encryption_key}),
+    )
+    monkeypatch.setenv("COREHR_PERSONNEL_ACTIVE_KEY_VERSION", "synthetic-v1")
+    monkeypatch.setenv("COREHR_PERSONNEL_SEARCH_KEY", search_key)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture
