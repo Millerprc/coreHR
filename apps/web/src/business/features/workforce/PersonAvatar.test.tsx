@@ -5,7 +5,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { PersonAvatar, PersonAvatarUpload } from "./PersonAvatar"
-const png = () => new Response(new Blob(["synthetic"], { type: "image/png" }), { headers: { "Content-Type": "image/png" } })
+// 响应体必须用字节而不是 Blob：jsdom 环境里的 Blob 是 jsdom 自己的实现，
+// undici 的 Response 构造器不认它（缺 .stream()），new Response(blob) 会直接抛错，
+// 于是 mock 的 fetch 变成 reject，组件走 catch 分支、头像永远出不来。
+// 这正是「本地过、CI 挂」的那类差异：CI 的 node 22 用 jsdom 的 Blob，
+// 本地 node 26 用的是 Node 原生 Blob。改用字节后两边行为一致。
+const png = () => new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "Content-Type": "image/png" } })
 beforeEach(() => {
   let sequence = 0
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => `blob:synthetic-${++sequence}`), revokeObjectURL: vi.fn() }))
