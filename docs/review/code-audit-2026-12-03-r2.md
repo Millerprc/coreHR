@@ -89,6 +89,20 @@
 
 ## 3. CI 阻断项（5 类，不修则推送后必红）
 
+> **CI 实跑后补记（2026-12-04 推送 `11be7a5` 后的运行 47247066586）**：GitHub 三个 job 全部失败，CI 侧实际暴露的是**其中 3 类**，与本机门禁实跑逐项吻合：
+>
+> | job | CI 侧实际失败点 | 与本机实跑是否一致 |
+> |---|---|---|
+> | 后端（迁移漂移 + 用例） | `17 failed, 761 passed, 33 skipped in 356.29s`；13 × `test_bpms_scenario_api.py` 报 `LICENSE_REQUIRED`、3 × `test_roster_demo.py` 报 `SensitiveDataError: 人员敏感字段密钥未完整配置`、1 × `test_generated_contract_is_current` | ✅ 数字完全一致（17/761/33） |
+> | 仓库守卫 | `✗ 许可证声明守卫未通过` → `发现 666 个源文件中 18 个缺版权声明、18 个缺许可证指向` | ✅ 一致 |
+> | 前端（类型 + 用例 + 构建） | `✗ Ant Design 规范守卫未通过` → `FixedContactFields.tsx:89 <Alert message> 已废弃，请改用 title` | ✅ 一致 |
+>
+> **关键修正（影响修复顺序）**：前端 job 在 **AntD 守卫这一步就短路了**，后续的类型检查、用例、构建**一步都没跑**。所以 **R2-4 的 `PersonAvatar` 4 例这次并没有进入 CI**——修好 AntD 守卫后它们才会暴露。不存在「CI 上 PersonAvatar 红了」这回事。
+>
+> CI 还**独立印证了 N-1 的根因**：`test_generated_contract_is_current` 的 pytest diff 里，差异行正是 `// 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。` —— 与本机结论（生成器不输出版权头、入库生成物有）完全吻合。
+>
+> 另：上一次 CI 绿灯（运行 45967528647）的 `head_sha` 经核对为 `a17af5b`，正是本次提交的父节点；因此「红的确切是这批新代码」成立。
+
 ### R2-1【P0 · 本轮新增】演示花名册用例缺人员敏感字段密钥 → 3 个后端用例红
 
 - **失败**：`tests/integration/test_roster_demo.py` 3 例（`test_employee_uses_phone_not_internal_name_and_cannot_admin` / `test_demo_account_provision_skips_unsafe_and_is_idempotent` / `test_terminated_or_rebound_employee_loses_existing_demo_session`）
