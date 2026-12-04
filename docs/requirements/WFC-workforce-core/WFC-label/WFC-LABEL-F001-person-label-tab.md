@@ -6,8 +6,8 @@
 > 版本：v0.1
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧 HR 业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员档案扩展属性）；[07-人员档案领域规范](../01-foundation/07-人员档案领域规范.md)
-> 依赖功能：[WFC-PEOPLE-F001 人员中心与员工档案](../WFC-workforce-core/WFC-people/WFC-PEOPLE-F001-person-profile.md)（宿主 Drawer 与宿主页）；[WFC-LABEL-F002 批量新增标签 Modal](../WFC-workforce-core/WFC-label/WFC-LABEL-F002-batch-label-create-modal.md)（本页签内的写入口，独立成功能文档）
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员档案扩展属性）；[07-人员档案领域规范](../../../01-foundation/07-人员档案领域规范.md)
+> 依赖功能：[WFC-PEOPLE-F001 人员中心与员工档案](../WFC-people/WFC-PEOPLE-F001-person-profile.md)（宿主 Drawer 与宿主页）；[WFC-LABEL-F002 批量新增标签 Modal](WFC-LABEL-F002-batch-label-create-modal.md)（本页签内的写入口，独立成功能文档）
 > 最后更新：2026-10-24
 
 ## 1. 背景与期望结果
@@ -33,7 +33,7 @@
 
 ### 2.2 不纳入范围
 
-- 批量新增标签的 Modal：独立成 [WFC-LABEL-F002 批量新增标签 Modal](../WFC-workforce-core/WFC-label/WFC-LABEL-F002-batch-label-create-modal.md)。
+- 批量新增标签的 Modal：独立成 [WFC-LABEL-F002 批量新增标签 Modal](WFC-LABEL-F002-batch-label-create-modal.md)。
 - 单条新增标签的 API（`POST /persons/{person_id}/labels`）：契约与端点已存在，但页面上没有入口（`PersonLabelPanel.tsx:175-179` 只调用批量接口），本功能不描述该入口。
 - 标签库本身的维护（新增标签类型、扩展标签项、停用）：标签库是基础资料字典，运维走「基础资料」工作区，本功能只读（`label_library.py:34-38`）。
 - 独立的「标签库管理」页面：待确认清单 P-04「员工标签是否需要独立『标签库管理』页面」，见 §18 Q-05。
@@ -233,7 +233,7 @@
 - 无权限或未启用模块时：账号不具备 `WORKFORCE_ADMIN` 时「员工标签」页签不挂载（`PeopleWorkspace.tsx:339-347`），不会出现必然 403 的空页签。
 - 宿主页：列表。员工标签页签是员工档案 Drawer 内的页签，宿主页是「人员中心」列表（见 WFC-PEOPLE-F001）。
 - 交互载体：`DRAWER`（宿主：员工档案 Drawer，`size="large"`）。本功能**不引入**额外载体——查看在页签内完成，结束是行内 Popconfirm（确认气泡，不构成独立载体）。
-- 选择理由：员工标签是员工档案的一个属性分组，与其它 6 个页签共享同一次档案加载与同一个宿主 Drawer；单独开页或新标签页会割裂档案上下文并重复请求。按 [Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md) §3，属性型子视图留在宿主页容器内是默认边界；新增标签的 Modal 载体见 WFC-LABEL-F002。
+- 选择理由：员工标签是员工档案的一个属性分组，与其它 6 个页签共享同一次档案加载与同一个宿主 Drawer；单独开页或新标签页会割裂档案上下文并重复请求。按 [Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md) §3，属性型子视图留在宿主页容器内是默认边界；新增标签的 Modal 载体见 WFC-LABEL-F002。
 - 路由或深链接：宿主页为 hash 路由 `#people`；本页签**没有**独立路由或深链接定位（切换页签不改变 URL），刷新后回到页签默认态。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。
 - 画板ID/名称/原型版本：`BUE0c` / 「员工档案 Drawer · 员工标签 Tab v1.0」 / `v1.0`（画板 1440×960，`carrier: DRAWER`、`carrierSize: large`、`overlayOpacity: 0.45`）。

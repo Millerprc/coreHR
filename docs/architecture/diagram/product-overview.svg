@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 676" role="img" aria-labelledby="title desc">
+  <title id="title">coreHR 产品架构：两个入口、业务套件与共享底座</title>
+  <desc id="desc">管理端覆盖内部人事与招聘业务；候选人门户仅访问招聘域。招聘需求和生命周期场景复用 BPMS。Workforce Core 维护组织人事事实，平台内核提供公共能力。右侧虚线框为尚未交付的产品方向。</desc>
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#23324a" stroke-width=".6"/></pattern>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#91a8c1"/></marker>
+    <style>
+      text{font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif;fill:#edf3fb}
+      .h{font-size:27px;font-weight:700}.label{font-size:14px;fill:#a7bcd1}.name{font-size:18px;font-weight:600}.sub{font-size:14px;fill:#c0d0df}
+      .box{stroke-width:1.4;rx:8}.entry{fill:#12303d;stroke:#39c4d6}.domain{fill:#16322e;stroke:#50bda2}.shared{fill:#2c2743;stroke:#a49bd7}
+      .link{stroke:#91a8c1;stroke-width:1.6;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1080" height="676" fill="#101b2c"/><rect width="1080" height="676" fill="url(#grid)"/>
+  <text x="34" y="47" class="h">coreHR 产品架构</text><text x="34" y="75" class="label">业务入口、主数据与审批的职责分工　/　2026-12-03</text>
+  <path class="link" d="M176 188V221"/><path class="link" d="M292 188V204H447V221"/><path class="link" d="M461 188V204H584V221"/><path class="link" d="M699 188V221"/>
+  <path class="link" d="M143 321V372"/><path class="link" d="M414 321V341H308V372"/><path class="link" d="M460 321V341H515V372"/><path class="link" d="M699 321V372"/>
+  <path class="link" d="M221 482V521"/><path class="link" d="M614 482V521"/>
+  <g text-anchor="middle">
+    <rect class="box entry" x="34" y="110" width="493" height="78"/><text x="280" y="142" class="name">管理工作台</text><text x="280" y="168" class="sub">管理员与获授权的业务人员 · 按权限显示菜单</text>
+    <rect class="box entry" x="551" y="110" width="268" height="78"/><text x="685" y="142" class="name">候选人门户</text><text x="685" y="168" class="sub">PC / 移动 · 浏览、简历、投递</text>
+    <rect class="box domain" x="34" y="225" width="249" height="96"/><text x="158" y="263" class="name">组织人事与考勤</text><text x="158" y="291" class="sub">档案、编制、排班与假勤</text>
+    <rect class="box domain" x="307" y="225" width="220" height="96"/><text x="417" y="263" class="name">员工生命周期</text><text x="417" y="291" class="sub">入转调离、合同台账</text>
+    <rect class="box domain" x="551" y="225" width="268" height="96"/><text x="685" y="263" class="name">招聘管理（ATS）</text><text x="685" y="291" class="sub">招聘需求、候选人、应聘记录</text>
+    <rect class="box shared" x="34" y="376" width="370" height="106"/><text x="219" y="416" class="name">组织人事主数据 · Workforce Core</text><text x="219" y="447" class="sub">部门、职位、人员、雇佣与任职事实</text>
+    <rect class="box shared" x="426" y="376" width="393" height="106"/><text x="622" y="416" class="name">共享流程 · BPMS</text><text x="622" y="447" class="sub">表单、流程定义、待办、业务适配器</text>
+    <rect class="box shared" x="34" y="525" width="785" height="77"/><text x="426" y="556" class="name">平台内核 · Platform Kernel</text><text x="426" y="582" class="sub">账号与权限、字典、审计、消息、后台任务</text>
+  </g>
+  <rect x="848" y="110" width="200" height="492" fill="#172236" stroke="#9caec1" stroke-dasharray="6 5" rx="8"/>
+  <text x="867" y="148" class="name">规划与扩展</text><text x="867" y="176" class="label">不计入已交付能力</text>
+  <text x="867" y="239" class="name">薪酬套件</text><text x="867" y="265" class="sub">以人事与考勤为输入</text>
+  <text x="867" y="340" class="name">员工自助门户</text><text x="867" y="366" class="sub">不同于候选人门户</text>
+  <text x="867" y="442" class="name">外部系统对接</text><text x="867" y="468" class="sub">企业微信、OA、下游</text>
+  <text x="34" y="645" class="label">箭头标出主要使用关系，不穷举依赖；套件是产品边界，并非每个套件都独立部署。</text>
+</svg>

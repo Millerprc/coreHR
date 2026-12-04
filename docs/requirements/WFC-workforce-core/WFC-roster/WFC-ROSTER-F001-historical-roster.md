@@ -8,16 +8,17 @@
 > 业务Owner：产品决策人 MillerMax 兼任（依据 `docs/01-foundation/03-项目决策.md` D-066「用户负责业务规则、优先级和最终UAT确认」）
 > 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md)；[Moka 五项功能复刻语义决策](../../../review/moka-5-feature-decisions-2026-10-24.md) §1（D-102）；[Moka 与 coreHR 功能差距对照](../../../review/moka-vs-corehr-feature-gap.md) §3.12 ①
 > 依赖功能：[WFC-PEOPLE-F001 人员档案](../WFC-people/WFC-PEOPLE-F001-person-profile.md)（人员【编辑 / 修正】语义见 D-105；本功能只读复用其修正版本表）；组织与职务的生效日期版本（`organization_versions` / `job_catalog_versions`）
-> 最后更新：2026-10-24
+> 最后更新：2026-12-01
+> 页面归属：已合并到“人员中心 → 员工档案”；当前交互与权限分支以 [统一时点查询](../PEOPLE-TIMEPOINT-20261201-unified-person-workspace.md) 为准。下文原画板登记及旧页面行号保留为实现沿革，数据口径与只读边界继续适用。
 
 ## 1. 背景与期望结果
 
 - 当前问题：花名册相关的 9 张表里已有 8 张完成生效日期化（`employments`、`employment_assignments`、`organization_versions`、`job_catalog_versions` 等），但对外只暴露「当前」视图；Moka 的「历史花名册」可以按任意时点回看当时的员工名册与当时的信息，coreHR 缺这一层查询。
 - 用户价值：HR 可以在复核编制、核对历史汇报关系、追溯某时点在册人员时，按生效日期取数，而不是靠人记得当时的组织归属与姓名。
 - 本功能完成后可观察的业务结果：
-  1. 侧栏「人员中心」之后出现「历史花名册」入口（`apps/web/src/business/navigation.ts:74-80`，权限码 `PERSON_VIEW`），点击进入独立列表页（`apps/web/src/business/AppShell.tsx:307-309`）。
-  2. 选择「查看日期」后，表格给出该时点的在册员工：工号、姓名（时点）、主组织（时点）、职位（时点）、在职状态（时点）、入职日期（时点）六列 + 操作列（`apps/web/src/business/features/workforce/HistoricalRosterWorkspace.tsx:233-281`）。
-  3. 每行「查看时点信息」抽屉列出该行时点字段与「修正过的字段」，无修正时显示「无（该时点字段值等于当前登记值）」（`HistoricalRosterWorkspace.tsx:293-322`）。
+  1. 在“人员中心 → 员工档案”统一查询，不再显示独立历史菜单；旧历史地址兼容进入时点模式，保留 `PERSON_VIEW` 只读权限。
+  2. 选择“时点日期”并查询后，表格给出该时点的在册员工：工号、姓名、主组织、职位、在职状态、入职日期及操作列。
+  3. 人员档案抽屉通过“查看时点信息”切换到同一抽屉的只读时点内容，列出字段及修正支撑说明，无嵌套侧窗。
   4. 页面顶部固定提示条写明「时点的人员字段值 = 登记值 + 生效日期不晚于该时点的最后一条修正；未被修正过的字段等于当前值。」（`HistoricalRosterWorkspace.tsx:20-21`、`:178`），接口响应顶层同步返回 `field_history_note`（`apps/api/src/hris/modules/workforce/historical_roster_service.py:49-52`）。
 - 决策依据：D-102（`docs/01-foundation/03-项目决策.md` §8.5）确认「允许按任意历史时点查询；不新建第二套人员版本表」；实现依据见 `docs/review/moka-5-feature-decisions-2026-10-24.md` §1.3–§1.5。
 - 不做本功能的影响：历史时点的名册只能靠线下导出与人工回忆，且无法解释「当时这个人叫什么、在哪个部门」。
@@ -27,10 +28,10 @@
 ### 2.1 纳入范围
 
 - 读接口 `GET /api/v1/workforce/people/roster-history`（`apps/api/src/hris/modules/workforce/historical_roster_api.py:74-104`、`historical_roster_service.py:92-173`）。
-- 独立列表页「历史花名册」，入口在侧栏「人员中心」之后（`apps/web/src/business/features/workforce/HistoricalRosterWorkspace.tsx`，导航登记 `apps/web/src/business/navigation.ts:74-80`）。
+- 员工档案页面中的“时点日期”查询及同抽屉时点查看，旧历史菜单收起。
 - 服务端筛选（工号 / 时点姓名、主组织、在职状态）与服务端分页（`historical_roster_service.py:119-149`、`:151-168`）。
 - 字段级时点取值：主档登记值 + 生效日期 ≤ 该时点的最后一条修正（`historical_roster_service.py:389-416`）。
-- 行内「查看时点信息」抽屉：展示该行时点字段与「修正过的字段」（`HistoricalRosterWorkspace.tsx:293-322`）。
+- 员工档案抽屉内“查看时点信息”：展示精确人员ID在所选日期的字段与“修正过的字段”。
 - 「不是完整历史回放」的限制在接口层、界面层、文档层三处同时表达（见 §7 限制说明）。
 - 本功能的 Pencil 画板登记（见 §10.4）。
 
@@ -43,7 +44,7 @@
 - 不做「按历史组织树筛选」：主组织下拉取当前组织树，历史时点已撤销的组织不在选项里，见 §18 Q02。
 - 不改组织架构的 `as_of` 规则：组织树端点已按 D-103 支持 `as_of`（当前与历史时点；未来时点返回 422 `CURRENT_OR_HISTORY_TREE_ONLY`，`apps/api/src/hris/modules/workforce/organization_api.py:127-155`），本功能不改变该端点行为。
 - 不做人员敏感子记录展示：接口不返回证件号、联系方式等敏感记录（`historical_roster_api.py:15-17`）。
-- 不做人员中心、员工档案 Drawer、编制管理等其它工作区的页面需求（各自独立成功能文档）。
+- 合并入口及抽屉交互由 PEOPLE-TIMEPOINT-20261201 定义；不扩展编制管理或其他工作区。
 
 ### 2.3 假设与约束
 
@@ -77,7 +78,7 @@
 | 时点（as_of） | 业务日期，格式 `YYYY-MM-DD`；前端默认今天（`HistoricalRosterWorkspace.tsx:73-82`） | —— |
 | 登记值（主档） | `persons` 表当前登记的人员基础信息；`persons` 未版本化（`docs/review/moka-vs-corehr-feature-gap.md` §3.12 ①） | Workforce Core（`apps/api/src/hris/modules/workforce/models.py:327-352`） |
 | 字段级修正 | `person_field_versions` 行，含 `field_code`、`effective_from`、`new_value`、`version`；由人员档案的【修正】动作写入（D-105） | Workforce Core（`workforce/models.py`） |
-| 生效区间 | 区间化表的 `[effective_from, effective_to)` 左闭右开；`effective_to` 为空表示当前有效 | Workforce Core |
+| 生效区间 | 主职及其组织/职位版本含首尾两日；无结束日表示长期有效。业务日按 UTC+8 | Workforce Core |
 | 在册（雇佣） | `employments` 行：计划入职日 ≤ as_of、雇佣未结束、状态不是 `withdrawn` / `terminated`（`historical_roster_service.py:69`、`:113-118`） | Workforce Core（`workforce/models.py:660-678`） |
 | 主组织 / 职位（时点） | 该时点有效的 `employment_assignments` 行中 `relation_type = 'primary'` 的组织与职务（`historical_roster_service.py:245-246`） | Workforce Core |
 | 姓名（时点） | 登记姓名 + 生效日期 ≤ as_of 的最后一条 `display_name` 修正；无修正时等于登记姓名（`historical_roster_service.py:175-207`） | Workforce Core |
@@ -93,14 +94,14 @@
     否则取主档值
 
 组织 / 雇佣 / 任职时点值
-  = 区间化表中 effective_from <= as_of AND (effective_to IS NULL OR effective_to > as_of) 的记录
+  = 区间化表中 effective_from <= as_of AND (effective_to IS NULL OR effective_to >= as_of) 的记录
 ```
 
 代码落点（2026-10-24 逐条回代码复核，函数名与行号均仍然成立）：
 
 | 口径 | 实现位置 |
 |---|---|
-| 区间化表筛选 | `historical_roster_service.py:58-62` `interval_filters()`：`effective_from <= as_of` 且（`effective_to` 为空或 `effective_to > as_of`） |
+| 区间化表筛选 | `historical_roster_service.py` 的 `interval_filters()`：`effective_from <= as_of` 且（`effective_to` 为空或 `effective_to >= as_of`） |
 | 在册口径（雇佣） | `historical_roster_service.py:113-118` `roster()` 的 `employment_conditions`（`Employment.planned_start_date <= as_of`、`end_date` 为空或 `>= as_of`、`status not in ('withdrawn','terminated')`）；`_build_rows()` 内同一口径在 `:218-226` 再写一次，保证「显示的在职状态就是被筛选的那个状态」 |
 | 字段修正取值 | `historical_roster_service.py:389-416` `_field_overrides()`，直接复用 `person_corrections_service.PersonCorrectionService.effective_overrides()`（`person_corrections_service.py:105-124`，按 `(effective_from, version)` 升序取最后一条），保证与人员档案给出同一个时点结果 |
 | 时点姓名（用于搜索） | `historical_roster_service.py:175-207` `_time_point_display_name()`：用 `CASE` 区分「有修正」与「无修正」，修正把姓名清空时不会被当成没有修正 |
@@ -110,7 +111,7 @@
 口径与实现的已知差异（按事实记录，不做美化）：
 
 - 决策文档 `docs/review/moka-5-feature-decisions-2026-10-24.md` §1.4 的伪代码把「组织 / 雇佣 / 任职」统一写成区间式过滤；实现中只有**区间化表**（`employment_assignments`、`organization_versions`、`job_catalog_versions`）用区间式，**`employments` 本身不是区间表**，结束日沿用编制域的 `end_date >= as_of`（`historical_roster_service.py:54-57` 的注释已显式说明该差异）。
-- 区间式过滤在本功能取严格大于（`effective_to > as_of`），与编制域 `_count_people` 的 `effective_to >= as_of` 不同；边界日以本功能的决策口径为准（`historical_roster_service.py:54-57`）。
+- 2026-12-03 确认：结束日当天仍在任，花名册、通讯录和编制均将旧主职计至其结束日（含当天）。
 
 ### 4.3 依赖与引用方
 
@@ -196,7 +197,7 @@
 | WFC-ROSTER-F001-BR001 | `CONFIRMED` | `as_of` 必填，格式 `YYYY-MM-DD`；缺失、格式非法或非日期一律 422 `REQUEST_VALIDATION_FAILED`，不返回名册 | 实现 `historical_roster_api.py:78`；异常处理 `apps/api/src/hris/core/errors.py:46-67`；测试 `test_historical_roster_api.py:186-210` | AC008 |
 | WFC-ROSTER-F001-BR002 | `CONFIRMED` | 允许未来日期：未来时点没有在册人员时返回 200 与空 `items`、`total=0`，**不是** 422 | 实现 `historical_roster_api.py:87`、`:110-111`；`historical_roster_service.py:110-111`；测试 `test_historical_roster_api.py:357-368` | AC004 |
 | WFC-ROSTER-F001-BR003 | `CONFIRMED` | 在册口径（雇佣）：`employments.planned_start_date <= as_of` 且（`end_date` 为空或 `end_date >= as_of`）且 `status` 不在 `('withdrawn','terminated')` 内 | 实现 `historical_roster_service.py:69`、`:113-118`、`:218-223` | AC002、AC005 |
-| WFC-ROSTER-F001-BR004 | `CONFIRMED` | 区间化表口径（任职 / 组织版本 / 职务版本）：`effective_from <= as_of` 且（`effective_to` 为空或 `effective_to > as_of`）；结束日当天不再生效。本功能取严格大于，与编制域 `_count_people` 的 `>=` 不同 | 实现 `historical_roster_service.py:54-62`（含差异注释）、`:136`、`:246`、`:350`、`:379` | AC002 |
+| WFC-ROSTER-F001-BR004 | `CONFIRMED` | 主职及其组织/职位版本包含结束日。例：12 月 2 日调岗，12 月 1 日仍显示旧岗，12 月 2 日起显示新岗 | `historical_roster_service.py`（时点切片和组织筛选） | AC002 |
 | WFC-ROSTER-F001-BR005 | `CONFIRMED` | 主组织 / 职位取该时点有效的**主职**任职（`employment_assignments.relation_type = 'primary'`）；兼岗与其它任职类型不进入本结果 | 实现 `historical_roster_service.py:245-246`、`:134`、`:292-305` | AC002、AC006 |
 | WFC-ROSTER-F001-BR006 | `CONFIRMED` | 同一时点存在多段雇佣（再入职）时取最新的一段，排序键为 `(planned_start_date, id)` | 实现 `historical_roster_service.py:231-236`、`:320-322` | AC002 |
 | WFC-ROSTER-F001-BR007 | `CONFIRMED` | 同一段雇佣存在多段任职时取 `(effective_from, version)` 最大的一段 | 实现 `historical_roster_service.py:250-256` | AC002 |
@@ -236,7 +237,7 @@
   - 时点任职的唯一性是「同一雇佣下 `(effective_from, version)` 最大的一条主职任职」（`historical_roster_service.py:250-256`）；服务层唯一性，数据库层无唯一约束。
   - 时点字段值的唯一性是「同一字段按 `(effective_from, version)` 取最后一条修正」（`person_corrections_service.py:116-123`）；服务层唯一性。
 - 有效日期/版本/快照要求：
-  - 区间化表统一 `[effective_from, effective_to)` 左闭右开（`historical_roster_service.py:58-62`）。
+  - 历史花名册按主职及其组织/职位版本的首尾两日（含）过滤。
   - `employments` 不是区间表，用 `planned_start_date` 与 `end_date` 表达（`historical_roster_service.py:54-57`、`:113-118`）。
   - 快照：**本功能不产生快照数据**，返回的是按 `as_of` 实时切片的结果；结果集本身不可回放（见 §7 限制说明）。
 

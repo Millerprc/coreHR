@@ -7,6 +7,7 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
+from .ats_resume_helpers import received_pdf
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,6 +98,7 @@ async def _application_at_offer(
         headers=_auth(admin_token),
         json={
             "candidate_id": candidate.json()["id"],
+            "resume_id": await received_pdf(business_client,_auth(admin_token),candidate.json()["id"]),
             "recruitment_request_id": recruitment.json()["id"],
             "current_stage": "screening",
         },

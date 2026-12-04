@@ -38,6 +38,22 @@ def test_database_url() -> str:
 
 
 @pytest_asyncio.fixture
+async def campus_batch_code(db_session):
+    """Relative synthetic window; portal tests must also pass after the seeded demo ends."""
+    from hris.modules.platform.models import DataDictionary, DataDictionaryItem
+    from hris.modules.workflow.ats_campus import CampusWindow, business_day
+    dictionary = await db_session.scalar(select(DataDictionary).where(DataDictionary.code == "CAMPUS_BATCH"))
+    item = DataDictionaryItem(dictionary_id=dictionary.id, code="SYNTH_BATCH", name="合成校招", is_active=True)
+    db_session.add(item)
+    await db_session.flush()
+    day = business_day()
+    db_session.add(CampusWindow(item_id=item.id, season="autumn",
+                                valid_from=day-timedelta(days=60), valid_to=day+timedelta(days=60)))
+    await db_session.flush()
+    return item.code
+
+
+@pytest_asyncio.fixture
 async def test_engine(test_database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(test_database_url, pool_pre_ping=True)
     try:

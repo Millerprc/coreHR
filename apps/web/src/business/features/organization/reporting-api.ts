@@ -5,9 +5,11 @@ import { apiRequest } from "../../client"
 
 
 export type ReportingRelationType = "direct" | "dotted"
+export type ReportingStatus = "active" | "pending" | "ended"
 
 
 export interface ReportingRelation {
+  readonly status: ReportingStatus
   readonly id: string
   readonly managerPersonId: string
   readonly managerName: string
@@ -16,6 +18,12 @@ export interface ReportingRelation {
   readonly relationType: ReportingRelationType
   readonly effectiveFrom: string
   readonly effectiveTo: string | null
+  readonly managerEmployeeNumber?: string | null
+  readonly subordinateEmployeeNumber?: string | null
+  readonly managerJobName?: string | null
+  readonly subordinateJobName?: string | null
+  readonly managerOrganizationName?: string | null
+  readonly subordinateOrganizationName?: string | null
 }
 
 
@@ -28,6 +36,7 @@ export interface ReportingRelationPage {
 
 
 export interface ReportingRelationQuery {
+  readonly status?: ReportingStatus | "all"
   readonly effectiveAt?: string
   readonly managerPersonId?: string
   readonly subordinatePersonId?: string
@@ -55,6 +64,7 @@ export interface PersonOption {
 // 后端汇报关系响应按 snake_case 命名；本文件是唯一的后端字段映射点，
 // 后端契约变化时只改这里，页面与测试继续使用 camelCase 的领域类型。
 interface ReportingRelationPayload {
+  readonly status: ReportingStatus
   readonly id?: string
   readonly manager_person_id?: string
   readonly manager_name?: string | null
@@ -63,6 +73,12 @@ interface ReportingRelationPayload {
   readonly relation_type?: string | null
   readonly effective_from?: string | null
   readonly effective_to?: string | null
+  readonly manager_employee_number?: string | null
+  readonly subordinate_employee_number?: string | null
+  readonly manager_job_name?: string | null
+  readonly subordinate_job_name?: string | null
+  readonly manager_organization_name?: string | null
+  readonly subordinate_organization_name?: string | null
 }
 
 
@@ -102,6 +118,7 @@ function toRelationType(value: string | null | undefined): ReportingRelationType
 
 function mapRelation(payload: ReportingRelationPayload): ReportingRelation {
   return {
+    status: payload.status,
     id: payload.id ?? "",
     managerPersonId: payload.manager_person_id ?? "",
     managerName: payload.manager_name ?? "",
@@ -110,6 +127,13 @@ function mapRelation(payload: ReportingRelationPayload): ReportingRelation {
     relationType: toRelationType(payload.relation_type),
     effectiveFrom: payload.effective_from ?? "",
     effectiveTo: payload.effective_to ?? null,
+    // REPORTING-GRAPH-A-20261201: Optional card metadata stays absent for older responses.
+    ...(payload.manager_employee_number !== undefined ? { managerEmployeeNumber: payload.manager_employee_number } : {}),
+    ...(payload.subordinate_employee_number !== undefined ? { subordinateEmployeeNumber: payload.subordinate_employee_number } : {}),
+    ...(payload.manager_job_name !== undefined ? { managerJobName: payload.manager_job_name } : {}),
+    ...(payload.subordinate_job_name !== undefined ? { subordinateJobName: payload.subordinate_job_name } : {}),
+    ...(payload.manager_organization_name !== undefined ? { managerOrganizationName: payload.manager_organization_name } : {}),
+    ...(payload.subordinate_organization_name !== undefined ? { subordinateOrganizationName: payload.subordinate_organization_name } : {}),
   }
 }
 
@@ -136,6 +160,7 @@ function mapPerson(payload: PersonPayload): PersonOption {
 
 function buildQueryString(query: ReportingRelationQuery): string {
   const params = new URLSearchParams()
+  if (query.status) params.set("status", query.status)
   if (query.effectiveAt) params.set("effective_at", query.effectiveAt)
   if (query.managerPersonId) params.set("manager_person_id", query.managerPersonId)
   if (query.subordinatePersonId) params.set("subordinate_person_id", query.subordinatePersonId)

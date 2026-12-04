@@ -1,5 +1,7 @@
 # coreHR 平台内核架构适配审查
 
+> 本文为 2026-08-18 现场判断；当前部署和后台任务见[现行架构](../architecture/product-architecture.md)。
+
 > 日期：2026-08-18
 > 审查对象：当前 `main` 工作区代码与《coreHR产品总体PRD》目标架构
 > 结论状态：`REVIEW_PENDING`

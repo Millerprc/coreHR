@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
 import {
   Alert,
@@ -23,6 +24,8 @@ import type { DataNode } from "antd/es/tree"
 
 import { ApiClientError, apiRequest } from "../../client"
 import { OrganizationTypeMaintenance } from "./OrganizationTypeMaintenance"
+import { FlatDictionaryEditor } from "../workforce/PeopleBasicData"
+import { LegalEntityMaintenance } from "./LegalEntityMaintenance"
 import { PositionBasicData } from "../organization/PositionBasicData"
 
 
@@ -64,10 +67,8 @@ interface DictionaryItemListResponse {
 
 
 interface DictionaryWorkspaceProps {
-  readonly canViewGeneral?: boolean
   readonly canAdminWorkforce?: boolean
   readonly token: string
-  readonly canAdmin: boolean
   readonly canViewOrganization?: boolean
   readonly canAdminOrganization?: boolean
 }
@@ -123,21 +124,26 @@ function itemTree(items: readonly DictionaryItem[], query: string): DataNode[] {
 // 2026-11-18：在基础资料中区分组织专用资料与通用字典；写权限不互相替代。
 export function DictionaryWorkspace(props: DictionaryWorkspaceProps) {
   // Requirement: WFC-POSITION-R20261118 — 不因进入共享宿主页就加载无权读取的字典。
+  // PEOPLE-DICT-MOVE-20261201: 仅保留组织、法人、职位页签；移除通用入口但保留共享字典服务。
   const items = [
-    ...((props.canViewGeneral ?? true) ? [{ key: "general", label: "通用字典", children: <GeneralDictionaryWorkspace {...props} /> }] : []),
-    ...(props.canAdminWorkforce ? [{
-      key: "positions", label: "职位基础资料",
-      children: <PositionBasicData token={props.token} canAdmin={props.canAdminWorkforce} />,
-    }] : []),
     ...(props.canViewOrganization ? [{ key: "organization", label: "组织管理基础资料", children: <section className="workspace-section">
       <Typography.Title level={2}>部门类型</Typography.Title>
       <OrganizationTypeMaintenance token={props.token} canAdmin={props.canAdminOrganization ?? false} />
+      {props.canAdminOrganization && <FlatDictionaryEditor title="工作地" endpoint="/api/v1/organization-work-locations" token={props.token} help="招聘需求支持多选；员工每条任职选择一个实际工作地。"/>}
     </section> }] : []),
+    ...(props.canAdminWorkforce ? [
+      { key: "legal-entities", label: "法人主体", children: <LegalEntityMaintenance token={props.token} /> },
+      { key: "positions", label: "职位基础资料", children: <PositionBasicData token={props.token} canAdmin={props.canAdminWorkforce} /> },
+    ] : []),
   ]
   return items.length ? <Tabs items={items} /> : <Alert type="warning" title="无权访问基础资料" showIcon />
 }
 
-function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProps) {
+const personnelDictionaryCodes = new Set(["EMPLOYEE_TYPE", "PERSON_LABEL_LIBRARY"])
+
+// PEOPLE-DICT-MOVE-20261201: 复用同一维护界面和字典数据，人员入口通过受限接口授权。
+export function GeneralDictionaryWorkspace({ token, canAdmin, personnelLabels = false }: { readonly token: string; readonly canAdmin: boolean; readonly personnelLabels?: boolean }) {
+  const apiBase = personnelLabels ? "/api/v1/workforce/label-library-maintenance" : "/api/v1/configuration"
   const [dictionaries, setDictionaries] = useState<readonly Dictionary[]>([])
   const [items, setItems] = useState<readonly DictionaryItem[]>([])
   const [selectedDictionaryId, setSelectedDictionaryId] = useState<string | null>(null)
@@ -163,14 +169,15 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     setError(null)
     try {
       const result = await apiRequest<DictionaryListResponse>(
-        "/api/v1/configuration/dictionaries?limit=200&offset=0",
+        `${apiBase}/dictionaries?limit=200&offset=0`,
         token,
       )
-      setDictionaries(result.items)
+      const visible = result.items.filter((item) => personnelLabels ? item.code === "PERSON_LABEL_LIBRARY" : !personnelDictionaryCodes.has(item.code))
+      setDictionaries(visible)
       setSelectedDictionaryId((current) =>
-        current && result.items.some((item) => item.id === current)
+        current && visible.some((item) => item.id === current)
           ? current
-          : result.items[0]?.id ?? null,
+          : visible[0]?.id ?? null,
       )
     } catch (caught) {
       if (caught instanceof ApiClientError && caught.status === 403) {
@@ -181,7 +188,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     } finally {
       setLoading(false)
     }
-  }, [token])
+  }, [token, apiBase, personnelLabels])
 
   const loadItems = useCallback(async () => {
     if (!selectedDictionaryId) {
@@ -192,7 +199,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     setError(null)
     try {
       const result = await apiRequest<DictionaryItemListResponse>(
-        `/api/v1/configuration/dictionaries/${selectedDictionaryId}/items`,
+        `${apiBase}/dictionaries/${selectedDictionaryId}/items`,
         token,
       )
       setItems(result.items)
@@ -204,7 +211,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     } finally {
       setItemsLoading(false)
     }
-  }, [selectedDictionaryId, token])
+  }, [selectedDictionaryId, token, apiBase])
 
   useEffect(() => {
     void loadDictionaries()
@@ -228,6 +235,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
 
   function openDictionaryEditor(dictionary?: Dictionary): void {
     form.resetFields()
+    if (personnelLabels) form.setFieldsValue({ code: "PERSON_LABEL_LIBRARY", name: "员工标签库" })
     if (dictionary) form.setFieldsValue({ code: dictionary.code, name: dictionary.name, english_name: dictionary.english_name, description: dictionary.description })
     setEditor({ kind: "dictionary", dictionary })
   }
@@ -256,7 +264,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     try {
       if (editor.kind === "dictionary") {
         const created = await apiRequest<Dictionary>(
-          editor.dictionary ? `/api/v1/configuration/dictionaries/${editor.dictionary.id}` : "/api/v1/configuration/dictionaries",
+          editor.dictionary ? `${apiBase}/dictionaries/${editor.dictionary.id}` : `${apiBase}/dictionaries`,
           token,
           { method: editor.dictionary ? "PATCH" : "POST", body: values },
         )
@@ -265,7 +273,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
         setSelectedDictionaryId(created.id)
       } else if (editor.item) {
         await apiRequest<DictionaryItem>(
-          `/api/v1/configuration/dictionary-items/${editor.item.id}`,
+          `${apiBase}/dictionary-items/${editor.item.id}`,
           token,
           { method: "PATCH", body: { ...values, parent_item_id: values.parent_item_id ?? null } },
         )
@@ -273,7 +281,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
         await loadItems()
       } else if (selectedDictionaryId) {
         await apiRequest<DictionaryItem>(
-          `/api/v1/configuration/dictionaries/${selectedDictionaryId}/items`,
+          `${apiBase}/dictionaries/${selectedDictionaryId}/items`,
           token,
           { method: "POST", body: values },
         )
@@ -293,7 +301,7 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
     setSaving(true)
     try {
       await apiRequest<DictionaryItem>(
-        `/api/v1/configuration/dictionary-items/${deactivating.id}/deactivate`,
+        `${apiBase}/dictionary-items/${deactivating.id}/deactivate`,
         token,
         { method: "POST", body: { reason: deactivateReason } },
       )
@@ -321,12 +329,12 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
       <div className="workspace-heading">
         <div>
           {/* Requirement: ORG-PROT-001 — 配置工作区在组织管理中统一显示为“基础资料”。 */}
-          <Typography.Title id="configuration-title" level={2}>基础资料</Typography.Title>
+          <Typography.Title id="configuration-title" level={2}>{personnelLabels ? "员工标签库" : "基础资料"}</Typography.Title>
           <Typography.Paragraph type="secondary">
-            维护稳定业务代码、层级关系和启停状态。历史业务记录不会因显示名称变化而改写。
+            {personnelLabels ? "一级为标签类型，二级为该类型下的标签项。与员工档案共用后台标签库，历史标签保留原展示信息。" : "维护稳定业务代码、层级关系和启停状态。历史业务记录不会因显示名称变化而改写。"}
           </Typography.Paragraph>
         </div>
-        {canAdmin && <Button type="primary" onClick={() => openDictionaryEditor()}>新建字典</Button>}
+        {canAdmin && (!personnelLabels || (!loading && !dictionaries.length)) && <Button type="primary" onClick={() => openDictionaryEditor()}>{personnelLabels ? "初始化员工标签库" : "新建字典"}</Button>}
       </div>
       {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
       <Input.Search
@@ -378,11 +386,11 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
                     <Typography.Text type="secondary">{selectedDictionary.code}</Typography.Text>
                   </div>
                   {canAdmin && (
-                    <Space>
-                      <Button onClick={() => openDictionaryEditor(selectedDictionary)}>编辑字典</Button>
-                      <Button onClick={() => openItemEditor()}>新建字典项</Button>
+                    <Space wrap size={8}>
+                      {!personnelLabels && <Button onClick={() => openDictionaryEditor(selectedDictionary)}>编辑字典</Button>}
                       <Button disabled={!selectedItem} onClick={() => selectedItem && openItemEditor(selectedItem)}>编辑</Button>
                       <Button danger disabled={!selectedItem?.is_active} onClick={() => selectedItem && setDeactivating(selectedItem)}>停用</Button>
+                      <Button type="primary" onClick={() => openItemEditor()}>新建字典项</Button>
                     </Space>
                   )}
                 </div>
@@ -416,8 +424,11 @@ function GeneralDictionaryWorkspace({ token, canAdmin }: DictionaryWorkspaceProp
       >
         {error && <Alert type="error" showIcon title={error} />}
         <Form form={form} layout="vertical" requiredMark={false} onFinish={(values) => void save(values)}>
-          <Form.Item label="代码" name="code" rules={[{ required: true, message: "请输入稳定代码" }]}>
-            <Input placeholder="例如 EMPLOYEE_TYPE" />
+          <Form.Item label="代码" name="code" rules={[
+            { required: true, message: "请输入稳定代码" },
+            { validator: (_, value) => editor?.kind === "dictionary" && !personnelLabels && personnelDictionaryCodes.has(value) ? Promise.reject(new Error("员工基础资料请到人员中心维护")) : Promise.resolve() },
+          ]}>
+            <Input disabled={personnelLabels && editor?.kind === "dictionary"} placeholder={personnelLabels ? "例如 SKILL" : "例如 CUSTOM_TYPE"} />
           </Form.Item>
           <Form.Item label="中文名称" name="name" rules={[{ required: true, message: "请输入中文名称" }]}>
             <Input />

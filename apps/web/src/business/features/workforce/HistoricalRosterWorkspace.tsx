@@ -1,6 +1,8 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Descriptions, Drawer, Input, Select, Space, Tag } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -43,6 +45,7 @@ export interface HistoricalRosterRow {
   readonly hire_date: string | null
   /** 该行的字段值是否有时点修正历史支撑。 */
   readonly field_history_available: boolean
+  readonly work_location_name?: string | null
   readonly corrected_fields: readonly string[]
 }
 
@@ -71,9 +74,7 @@ interface HistoricalRosterWorkspaceProps {
 
 
 function localDate(): string {
-  const now = new Date()
-  const offset = now.getTimezoneOffset() * 60_000
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  return businessDate()
 }
 
 
@@ -273,7 +274,7 @@ export function HistoricalRosterWorkspace({ token }: HistoricalRosterWorkspacePr
             key: "action",
             width: 140,
             render: (_value, row) => (
-              <Button type="link" onClick={(event) => { event.stopPropagation(); setDetail(row) }}>
+              <Button type="link" size="small" onClick={(event) => { event.stopPropagation(); setDetail(row) }}>
                 查看时点信息
               </Button>
             ),

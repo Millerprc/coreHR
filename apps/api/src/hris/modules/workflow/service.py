@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.errors import ApiError
 from hris.modules.workflow import queries
+from hris.modules.workflow.legacy_access import require_legacy_definition
 from hris.modules.workflow.models import WorkflowDefinition, WorkflowVersion
 from hris.modules.workflow.schemas import WorkflowDefinitionCreate
 from hris.modules.workforce.models import AuditLog
@@ -190,6 +191,7 @@ class WorkflowService:
             self._session,
             limit=limit,
             offset=offset,
+            legacy_only=True,
         )
 
     async def definition_detail(
@@ -198,4 +200,6 @@ class WorkflowService:
     ) -> tuple[WorkflowDefinition, list[WorkflowVersion]]:
         """流程定义详情（含版本列表）。"""
 
+        # BPMS-ACTIVATE-20261201: a legacy administrator cannot bypass BPMS access policy.
+        await require_legacy_definition(self._session, definition_id)
         return await queries.get_definition_detail(self._session, definition_id)

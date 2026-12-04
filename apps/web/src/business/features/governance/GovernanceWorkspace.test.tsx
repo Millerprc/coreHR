@@ -5,6 +5,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { GovernanceWorkspace } from "./GovernanceWorkspace"
+import { governanceApi } from "./api"
 
 
 const batch = {
@@ -78,7 +79,7 @@ describe("GovernanceWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建导入批次" }))
     expect(screen.getByRole("dialog", { name: "新建主数据导入" })).toBeInTheDocument()
     expect(screen.getByText(/人员基础档案仅接收工号、法定姓名/)).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "下载CSV模板" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "下载Excel模板" })).toBeInTheDocument()
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "主数据类型" }))
     fireEvent.click(await screen.findByText("组织历史版本"))
     await vi.waitFor(() => {
@@ -89,6 +90,23 @@ describe("GovernanceWorkspace", () => {
         }),
       )
     })
+  })
+
+  it("EXCEL-OPTIONS-20261201 reads Excel through the bounded API and keeps CSV compatible", async () => {
+    vi.spyOn(governanceApi, "readExcel").mockResolvedValue("source_record_id,dictionary_code,code,name\nsource1,TYPE,A,测试\n")
+    render(<GovernanceWorkspace token="synthetic-token" canAdmin />)
+    await screen.findByText("synthetic_dictionary_items")
+    fireEvent.click(screen.getByRole("button", { name: "新建导入批次" }))
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "下载Excel模板" })).toBeEnabled())
+    const input = screen.getByLabelText("选择填写后的Excel或CSV文件")
+    fireEvent.change(input, { target: { files: [new File(["synthetic"], "sample.xlsx")] } })
+    expect(await screen.findByText("已读取 1 行：sample.xlsx")).toBeInTheDocument()
+    expect(governanceApi.readExcel).toHaveBeenCalledWith("synthetic-token", "dictionary_item", expect.any(File))
+    const csvFile = new File(["source_record_id,dictionary_code,code,name\ns2,TYPE,B,测试2\n"], "old.csv")
+    Object.defineProperty(csvFile, "text", { value: async () => "source_record_id,dictionary_code,code,name\ns2,TYPE,B,测试2\n" })
+    fireEvent.change(input, { target: { files: [csvFile] } })
+    expect(await screen.findByText("已读取 1 行：old.csv")).toBeInTheDocument()
+    expect(governanceApi.readExcel).toHaveBeenCalledTimes(1)
   })
 
   it("opens a current non-sensitive master data export form", async () => {

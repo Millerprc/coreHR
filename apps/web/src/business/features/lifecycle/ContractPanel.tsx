@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -64,14 +66,10 @@ interface ContractActionValues {
 
 
 function localToday(): string {
-  const now = new Date()
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 10)
+  return businessDate()
 }
 
 
-const today = localToday()
 
 
 const statusLabels: Record<string, string> = {
@@ -171,7 +169,7 @@ export function ContractPanel({ token, canAdmin }: ContractPanelProps) {
     setSelectedContract(contract)
     actionForm.setFieldsValue({
       action_type: "amendment",
-      effective_date: today,
+      effective_date: localToday(),
     })
     setActionOpen(true)
   }
@@ -267,7 +265,7 @@ export function ContractPanel({ token, canAdmin }: ContractPanelProps) {
         <Typography.Title level={4}>合同与协议</Typography.Title>
         <Typography.Text type="secondary">统一管理合同创建、变更、续签、解除、取消和到期提醒；未来生效动作进入人事事件待执行队列。</Typography.Text>
       </div>
-      {canAdmin && <Space>
+      {canAdmin && <Space wrap size={8}>
         <Button loading={saving} onClick={() => void refreshExpiredStatuses()}>刷新到期状态</Button>
         <Button type="primary" onClick={() => setCreateOpen(true)}>新建合同/协议</Button>
       </Space>}
@@ -289,7 +287,7 @@ export function ContractPanel({ token, canAdmin }: ContractPanelProps) {
         { title: "结束日", dataIndex: "effective_to", width: 110, render: (value) => value ?? "长期" },
         { title: "版本", dataIndex: "version", width: 70, render: (value) => `V${value}` },
         { title: "状态", dataIndex: "status", width: 90, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{statusLabels[value] ?? value}</Tag> },
-        { title: "操作", fixed: "right", width: 90, render: (_value, row) => canAdmin && ["active", "expired"].includes(row.status) ? <Button type="link" loading={saving} onClick={() => openAction(row)}>处理</Button> : null },
+        { title: "操作", fixed: "right", width: 90, render: (_value, row) => canAdmin && ["active", "expired"].includes(row.status) ? <Button type="link" size="small" loading={saving} onClick={() => openAction(row)}>处理</Button> : null },
       ]}
     />
 
@@ -298,7 +296,7 @@ export function ContractPanel({ token, canAdmin }: ContractPanelProps) {
         form={form}
         layout="vertical"
         requiredMark={false}
-        initialValues={{ relation_type: "employment", contract_type_code: "LABOR", effective_from: today, expiry_notice_days: 30 }}
+        initialValues={{ relation_type: "employment", contract_type_code: "LABOR", effective_from: localToday(), expiry_notice_days: 30 }}
         onFinish={(values) => void createContract(values)}
       >
         <Form.Item label="人员" name="person_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={personOptions} onChange={(value) => void selectPerson(value)} /></Form.Item>

@@ -182,6 +182,7 @@ async def test_reporting_relation_can_be_created_listed_and_filtered(
     assert body["relation_type"] == "direct"
     assert body["effective_from"] == today.isoformat()
     assert body["effective_to"] is None
+    assert body["status"] == "active"
 
     listed = await reporting_client.get(REPORTING_PATH, headers=_auth(admin_token))
     assert listed.status_code == 200, listed.text
@@ -247,6 +248,43 @@ async def test_reporting_relation_pagination_is_applied(
     )
     assert second_page.json()["total"] == 2
     assert len(second_page.json()["items"]) == 0
+
+
+async def test_reporting_status_boundaries_and_filtered_pages(
+    reporting_client: AsyncClient, admin_token: str, db_session: AsyncSession,
+) -> None:
+    people = await _seed_people(db_session, 6)
+    today = _business_date()
+    for index, (start, end, state) in enumerate([
+        (-1, 0, "ended"), (0, 1, "active"), (1, None, "pending"),
+        (2, 2, "ended"), (0, None, "active"),
+    ], 1):
+        response = await _create_relation(
+            reporting_client, admin_token, manager_id=str(people[0].id),
+            subordinate_id=str(people[index].id),
+            effective_from=(today + timedelta(days=start)).isoformat(),
+            effective_to=(today + timedelta(days=end)).isoformat() if end is not None else None,
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["status"] == state
+
+    async def listed(**params):
+        result = await reporting_client.get(REPORTING_PATH, params=params, headers=_auth(admin_token))
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    for state, total in [("active", 2), ("ended", 2), ("pending", 1)]:
+        for page in range(1, total + 1):
+            result = await listed(status=state, page_size=1, page=page)
+            assert result["total"] == total
+            assert [item["status"] for item in result["items"]] == [state]
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    assert (await listed(effective_at=tomorrow, status="all"))["total"] == 5
+    assert (await listed(effective_at=tomorrow, status="ended"))["total"] == 3
+    assert (await listed(effective_at=tomorrow))["total"] == 2  # legacy graph contract
+    assert (await listed(status="ended", subordinate_person_id=str(people[2].id)))["total"] == 0
+    invalid = await reporting_client.get(REPORTING_PATH, params={"status": "unknown"}, headers=_auth(admin_token))
+    assert invalid.status_code == 422
 
 
 async def test_direct_reporting_cycle_is_rejected(

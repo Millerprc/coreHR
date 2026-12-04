@@ -1,6 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import type {
   LicenseEntitlements,
   LicenseModuleKey,
@@ -84,8 +85,9 @@ export function moduleReadAllowed(state: LicenseState | null, module: LicenseMod
 /** 把 ISO 时间戳格式化为日期；无法解析时返回空串。 */
 export function formatLicenseDate(value: string | null): string {
   if (!value) return ""
-  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value)
-  return match ? match[1] : ""
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+  const instant = new Date(value)
+  return Number.isNaN(instant.getTime()) ? "" : businessDate(instant)
 }
 
 

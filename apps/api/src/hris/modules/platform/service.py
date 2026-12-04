@@ -5,7 +5,9 @@ import hmac
 import os
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from uuid import UUID
+
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.errors import ApiError
@@ -29,6 +31,7 @@ from hris.modules.platform.security import (
     token_digest,
     verify_password,
 )
+from hris.modules.workforce.models import Person
 
 
 ADMIN_ROLE_CODE = "SYSTEM_ADMIN"
@@ -87,6 +90,15 @@ class AuthService:
         user = await self._session.scalar(
             select(UserAccount).where(UserAccount.username == payload.username.casefold())
         )
+        if user is None or user.demo_phone_digest:
+            from hris.modules.platform.roster_demo import resolve_phone_account
+
+            # 演示账号只能用本人当前有效手机号登录，绝不回退到内部占位账号名。
+            user = await resolve_phone_account(self._session, payload.username)
+        if user is not None:
+            # 与首次改密共用账号行锁：不能在旧密码失效后又签发一条可用会话。
+            user = await self._session.scalar(select(UserAccount).where(UserAccount.id == user.id)
+                                              .with_for_update().execution_options(populate_existing=True))
         invalid = user is None or user.status != "active"
         if user is not None and user.locked_until is not None and user.locked_until > now:
             raise ApiError(status_code=423, code="ACCOUNT_LOCKED", message="账号暂时锁定")
@@ -119,7 +131,21 @@ class AuthService:
             user=profile,
         )
 
+    async def change_initial_password(self, user_id: UUID, new_password: str) -> None:
+        # get_current_session 已标记本会话活跃；并发改密必须先锁账号，再写所有会话。
+        user = await self._session.scalar(select(UserAccount).where(UserAccount.id == user_id)
+                                          .with_for_update().execution_options(populate_existing=True, autoflush=False))
+        if not user or not user.must_change_password:
+            raise ApiError(status_code=409, code="PASSWORD_ALREADY_CHANGED", message="该账号不需要首次改密")
+        user.password_hash = hash_password(new_password)
+        user.must_change_password = False
+        await self._session.execute(update(UserSession).where(UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC)))
+
     async def user_profile(self, user: UserAccount) -> UserResponse:
+        # 与账号管理共用姓名来源；只读取关联人员的显示姓名，不改变会话或授权。
+        name = (await self._session.scalar(select(Person.display_name).where(Person.id == user.person_id))
+                if user.person_id else user.display_name)
         role_codes = list(
             (
                 await self._session.scalars(
@@ -146,9 +172,10 @@ class AuthService:
         return UserResponse(
             id=user.id,
             username=user.username,
-            display_name=user.display_name,
+            display_name=name,
             status=user.status,
             person_id=user.person_id,
             roles=role_codes,
+            must_change_password=user.must_change_password,
             permissions=permission_codes,
         )

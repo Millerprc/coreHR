@@ -3,19 +3,21 @@
 > 模块：WFC / Workforce Core
 > 能力域：WFC-REPORTING / 汇报关系维度管理
 > 状态：`DRAFT`
-> 版本：v0.1
+> 版本：v0.3
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧 HR 业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066「用户负责业务规则、优先级和最终UAT确认」）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员与组织关系）；[组织管理产品需求输入稿](../input-packs/10-organization-management-product-input.md) §5.10 汇报关系
-> 依赖功能：[WFC-POSITION-F001 职位管理](../WFC-workforce-core/WFC-position/WFC-POSITION-F001-position-management.md)（同属人力编制域的职务维度；汇报关系本身不引用职位，但同一宿主页分组内并列）
-> 最后更新：2026-10-24
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员与组织关系）；[组织管理产品需求输入稿](../../../input-packs/10-organization-management-product-input.md) §5.10 汇报关系
+> 依赖功能：[WFC-POSITION-F001 职位管理](../WFC-position/WFC-POSITION-F001-position-management.md)（同属人力编制域的职务维度；汇报关系本身不引用职位，但同一宿主页分组内并列）
+> 实现核对：2026-12-03。当前入口为「人员中心 → 汇报关系」。关系列表默认“生效中”（按业务日期），支持待生效、已结束、全部，并显示状态列；时点日期可选。关系失效日当天已结束，不等同于任职的含结束日规则。当前关系图是[人员卡片图 A](./REPORTING-GRAPH-A-20261201.md)。下文 10 月旧画板、默认不限日期、Tree 和行号均为历史记录，不作为当前界面验收依据。
+
+2026-12-01 已确认变更（REPORTING-IMPORT-20261201）：入口及面包屑统一为“人员中心 → 汇报关系”，原型登记保留历史名称。本次增加 Excel/CSV 导入；[导入需求与验收](./REPORTING-IMPORT-20261201.md)为导入契约依据，覆盖下文历史章节中“没有导入端点”的说明。权限与旧链接不变。
 
 ## 1. 背景与期望结果
 
 - 当前问题：后端已经存在生效日期化的汇报关系表（`reporting_relations`，`apps/api/src/hris/modules/workforce/models.py:748-775`）与完整的服务层（`apps/api/src/hris/modules/workforce/reporting_service.py`），前端也已有「组织管理 › 汇报关系」宿主页（`apps/web/src/business/features/organization/ReportingWorkspace.tsx`）。但 2026-10-24 前端按 Pencil 画板 `b5PHy` 对齐落地后，按《模块功能需求文档规范》§10.2 / D-087，缺少功能需求文档登记画板 ID 时前端开发任务没有合法依据，画板状态也无处落档；同时该页面的权限模型此前是「读写同权」（读接口与写接口同为 `WORKFORCE_ADMIN`），只读账号看不到任何汇报关系。
 - 用户价值：产品决策人和人力编制维护者可以在一个页面维护员工的上级与下级汇报关系，按生效日期查看当前组织结构；只读角色可以查关系结构但不能改数据；每一条关系变更都留下审计痕迹。
 - 本功能完成后可观察的业务结果：
-  1. 侧栏「组织管理 › 汇报关系」进入宿主页，按生效日期、上级、下级筛选出关系列表，表格列出「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 操作」六列（`ReportingWorkspace.tsx:530-581`）。
+  1. 侧栏「人员中心 › 汇报关系」进入宿主页，按状态、时点日期、上级、下级筛选出关系列表，表格列出「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 状态 / 操作」七列。
   2. 「新增关系」在 Modal 内完成，保存后关系列表出现新行；「结束」为软失效，结束后历史记录保留、不再计入当前结构。
   3. 每次创建与结束在审计日志中留下 `object_type=reporting_relation` 的记录（`reporting_service.py:327-357`）。
   4. 持有 `ORGANIZATION_VIEW` 的只读账号可以打开该页面并查询关系，界面明确提示「当前账号为只读权限，不能新增或结束汇报关系。」（`ReportingWorkspace.tsx:450-456`）。
@@ -25,11 +27,12 @@
 
 ### 2.1 纳入范围
 
-- 汇报关系宿主页：页头、两个页签（关系管理 / 关系图）、扁平筛选栏（生效日期 / 上级 / 下级 / 重置 / 查询）、关系表格与服务端分页（`ReportingWorkspace.tsx:433-611`）。
+- 汇报关系宿主页：页头、两个页签（关系管理 / 关系图）、扁平筛选栏（状态 / 时点日期 / 上级 / 下级 / 重置 / 查询）、关系表格与服务端分页（`ReportingWorkspace.tsx:433-611`）。
 - 新增汇报关系：Modal 表单「上级 / 下级 / 关系类型 / 生效日期 / 失效日期」五项（`ReportingWorkspace.tsx:613-695`）。
 - 结束汇报关系：行内「结束」链接按钮 + Popconfirm 二次确认（`ReportingWorkspace.tsx:566-580`）。
 - 关系图页签：按今天的生效日期在前端把关系列表构造成组织树（`ReportingWorkspace.tsx:135-213`、`:586-609`）。
 - 读写权限分级：读放宽到 `ORGANIZATION_VIEW`，写保持 `WORKFORCE_ADMIN`（`reporting_api.py:19-26`、`:88-98`）。
+- Excel/CSV 批量新增、下载双语模板、预检与整批确认导入；不覆盖已有数据，详见 REPORTING-IMPORT-20261201。
 - 审计写入、无权限拒绝态、加载失败与空态、本功能的 Pencil 画板登记（见 §10.4）。
 
 ### 2.2 不纳入范围
@@ -37,7 +40,7 @@
 - 汇报关系与职位、组织编制、薪酬的联动校验：当前服务层只校验人员存在性、同类型成环与组合重复（`reporting_service.py:60-105`），不检查上级下级是否同组织、是否存在编制缺口。
 - 汇报关系的历史版本链：`reporting_relations` 是「一段生效区间一行」的扁平表，没有 `version` 列（`models.py:748-775`），因此不存在「新增版本」语义。
 - 关系图的图形化形态选择（组织树 / 力导向图 / 甘特）：当前实现是 antd `Tree` 组织树（`ReportingWorkspace.tsx:597-603`），形态选择仍待产品拍板，见 §18 Q-04。
-- 汇报关系的批量导入与导出：本模块没有任何导出端点，`reporting_api.py` 只定义 1 组 POST + 1 组 GET + 1 组 DELETE。
+- 汇报关系的数据导出（本次只有空白模板下载与新增导入，不增加关系数据导出）。
 - 人员中心、操作日志、人员档案 Drawer 等其他工作区的页面需求（各自独立成功能文档）。
 
 ### 2.3 假设与约束
@@ -79,9 +82,9 @@
 
 作为编制管理员，我希望按生效日期和上下级人员筛选汇报关系，从而确认某一天的组织汇报结构。
 
-- 触发条件：进入「组织管理 › 汇报关系」，或修改筛选区后点击「查询」。
+- 触发条件：进入「人员中心 › 汇报关系」，或修改筛选区后点击「查询」。
 - 前置条件：账号具备 `ORGANIZATION_VIEW` 或 `WORKFORCE_ADMIN` 或 `*`；后端 `reporting_relations` 已有数据。
-- 主路径：页面加载 → 请求 `GET /api/v1/workforce/reporting-relations?page=1&page_size=20`（`ReportingWorkspace.tsx:318-336`）→ 表格按「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 操作」展示，关系类型渲染为「直属 / 虚线」双态 Tag，失效日期为空时渲染「长期有效」（`ReportingWorkspace.tsx:543-564`）。
+- 主路径：页面加载 → 请求 `GET /api/v1/workforce/reporting-relations?status=active&page=1&page_size=20`（`ReportingWorkspace.tsx:318-336`）→ 表格按「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 状态 / 操作」展示，关系类型渲染为「直属 / 虚线」双态 Tag，失效日期为空时渲染「长期有效」（`ReportingWorkspace.tsx:543-564`）。
 - 结束状态：表格显示该条件下的关系；无数据时显示空态「没有符合条件的汇报关系」（`:521`）；接口 403 时整页替换为「无权查看汇报关系」拒绝态（`:422-431`）。
 
 ### WFC-REPORTING-F001-US02 新增汇报关系
@@ -100,7 +103,7 @@
 - 触发条件：在关系表格「操作」列点击「结束」。
 - 前置条件：账号具备 `WORKFORCE_ADMIN` 或 `*`；该关系尚未结束。
 - 主路径：弹出 Popconfirm「确认结束这条汇报关系？」→「确认结束」→ 提交 `DELETE /api/v1/workforce/reporting-relations/{relation_id}`（`ReportingWorkspace.tsx:566-580`、`:409-420`）。
-- 结束状态：服务端把 `effective_to` 置为业务当天并把 `status` 保持原值，列表刷新；已结束的关系再次结束返回 409 `REPORTING_RELATION_ALREADY_ENDED`（`reporting_service.py:201-207`）。
+- 结束状态：服务端把 `effective_to` 置为业务当天与生效日期中的较晚者，查询时计算状态，列表刷新；已结束的关系再次结束返回 409 `REPORTING_RELATION_ALREADY_ENDED`（`reporting_service.py:201-207`）。
 
 ### WFC-REPORTING-F001-US04 以关系图查看当前汇报结构
 
@@ -115,14 +118,11 @@
 
 ```text
 汇报关系（reporting_relations 一行 = 一段生效区间）
-  新增 ──► 生效中（effective_from ≤ 今天 < effective_to，或 effective_to 为空）
-              │ 结束（软失效，effective_to = max(业务当天, effective_from)）
-              ▼
-           已结束（effective_to 已落值，仍保留在表中）
-              │ 再次结束
-              ▼
-           409 REPORTING_RELATION_ALREADY_ENDED
+  待生效 ──到达生效日──► 生效中 ──到达失效日──► 已结束（保留历史）
+  若提前结束未来关系，起止日相同，从不生效，直接归入「已结束」。
 ```
+
+列表默认和重置均查询「生效中」，不填写时点日期时以系统业务时区的今天为准。指定日期后，各行状态均按该日计算；「全部状态」不隐藏记录。状态、上级与下级条件在分页和计数前一起应用。
 
 | 当前状态 | 操作 | 条件 | 下一状态 | 失败结果 |
 |---|---|---|---|---|
@@ -222,15 +222,15 @@
 ### 10.1 入口与可见性
 
 - 菜单/页面/按钮：
-  - 侧栏：「组织管理 › 汇报关系」（`navigation.ts:51-56`、`:79-85`）。
-  - 面包屑：「组织管理 / 汇报关系」。
+  - 侧栏：「人员中心 › 汇报关系」。
+  - 面包屑：「人员中心 / 汇报关系」。
   - 页内操作：页头主按钮「新增关系」（`ReportingWorkspace.tsx:438-446`）；行内「结束」链接按钮（`:566-580`）；筛选栏「重置」「查询」。
   - 页面标题与副标题（宿主页页头，逐字复用实现）：标题「汇报关系」；副标题「维护员工的上级与下级汇报关系；实线表示主要业务管理关系，虚线表示兼岗、项目、专业或协同关系。」（`ReportingWorkspace.tsx:436-437`）。
   - 筛选区文案：标签「生效日期」「上级」「下级」（`:480`、`:490`、`:503`）；上级占位符「全部上级」、下级占位符「全部下级」（`:494`、`:507`）。
 - 无权限或未启用模块时：侧栏不渲染该入口（`navigation.ts:51-56`）；直接进入且接口返回 403 时整页替换为 `WorkspaceDenied`，标题「汇报关系」、提示「无权查看汇报关系」、说明「请联系主管理员分配组织查看权限。」（`ReportingWorkspace.tsx:422-431`；`apps/web/src/business/components/WorkspaceShell.tsx` 的 `WorkspaceDenied`）。
-- 宿主页：列表。组织管理分组下的独立宿主页，内部以「关系管理 / 关系图」两个页签承载同一宿主页上下文（`ReportingWorkspace.tsx:457-611`）。
+- 宿主页：列表。人员中心分组下的独立宿主页，内部以「关系管理 / 关系图」两个页签承载同一宿主页上下文；导入在 Modal 内完成。
 - 交互载体：`MODAL`。新增汇报关系使用 Modal；结束关系使用行内 Popconfirm（确认气泡，不构成独立载体）。
-- 选择理由：新增关系是单任务、5 个字段、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内；不满足 `DRAWER`（无需保留宿主页预览并对照表格）与 `NEW_TAB`（字段数与分组数均远低于升级线）的升级条件。载体为已实现形态，选择理由在此登记以便评审复核。
+- 选择理由：新增关系是单任务、5 个字段、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内；不满足 `DRAWER`（无需保留宿主页预览并对照表格）与 `NEW_TAB`（字段数与分组数均远低于升级线）的升级条件。载体为已实现形态，选择理由在此登记以便评审复核。
 - 路由或深链接：宿主页为 hash 路由 `#reporting`（`navigation.ts:126-132` 的 `workspaceFromHash` 统一处理）；Modal 不占用独立路由，关闭后回到宿主页并保留筛选、分页与页签状态（宿主页组件未被卸载）。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。
 - 画板ID/名称/原型版本：`b5PHy` / 「汇报关系 · 组织管理 v1.0」 / `v1.0`（画板 1440×960）。
@@ -312,7 +312,7 @@
 | WFC-REPORTING-F001-ERR010 | `CONFIRMED` | 无权限访问或写入 | 请求被拒 | 403 `PERMISSION_DENIED`「没有执行此操作的权限」（`dependencies.py:119`） | 否 | 不适用 |
 | WFC-REPORTING-F001-ERR011 | `CONFIRMED` | 会话无效或过期 | 请求被拒 | 401 `AUTHENTICATION_REQUIRED` / `SESSION_INVALID`（`dependencies.py:32`、`:47`） | 重新登录后重试 | 不适用 |
 | WFC-REPORTING-F001-ERR012 | `CONFIRMED` | 两人同时结束同一条关系 | 服务端对关系行加行锁（`with_for_update`，`reporting_service.py:190-192`），两个请求串行执行；后到者看到 `effective_to` 已落值，返回 409 `REPORTING_RELATION_ALREADY_ENDED` | 前端展示后端 message（`ReportingWorkspace.tsx:416`） | 视错误码：409 需刷新列表后重试 | 无需补偿：失败的请求未写入任何行 |
-| WFC-REPORTING-F001-ERR013 | `CONFIRMED` | 两人同时新增会形成环的关系 | 环检测按「查询当前生效边」执行（`reporting_service.py:231-266`），后写入的一方若基于已提交数据检测到环则返回 422 `REPORTING_CYCLE_DETECTED`；若两侧各自检测时都看不到对方未提交的边，则可能形成环——服务端未对关系表加表级锁 | 前端展示后端 message | 是——需改组合后重试 | 事后可用「结束 + 重建」修正；并发成环的口径见 §18 Q-07 |
+| WFC-REPORTING-F001-ERR013 | `CONFIRMED` | 两人同时新增会形成环的关系 | REPORTING-IMPORT-20261201：单条新增与批量导入共用数据库事务锁；后写者基于前者已提交的数据重检全生效期间，成环则拒绝 | 单条返回422 `REPORTING_CYCLE_DETECTED`；导入返回中文行错误，整批不写入 | 需改组合或日期后重新校验 | 不产生循环关系；两个独立连接的反向写入回归测试验证只有一条成功 |
 | WFC-REPORTING-F001-ERR014 | `CONFIRMED` | 写入过程中数据库异常 | 整个请求事务回滚，关系行与审计行都不落库 | 前端展示「汇报关系保存失败」（`ReportingWorkspace.tsx:403`） | 可在修复原因后重试 | 自动回滚（`apps/api/src/hris/core/database.py:23-25`） |
 | WFC-REPORTING-F001-ERR015 | `CONFIRMED` | 后台任务中断 | `NOT_APPLICABLE`：本功能没有后台任务（依据 §11.2） | — | — | — |
 | WFC-REPORTING-F001-ERR016 | `CONFIRMED` | 下游系统失败 | `NOT_APPLICABLE`：本功能不调用外部系统（依据 §11.2） | — | — | — |
@@ -338,7 +338,7 @@
 |---|---|---|---|---|---|
 | WFC-REPORTING-F001-NFR001 | `CONFIRMED` | 性能 | 关系列表采用服务端分页，单页固定 20 条且 `showSizeChanger=false`；关系图按后端上限单次拉取 200 条 | 本机开发库；数据量由企业组织规模决定 | 前端 `ReportingWorkspace.tsx:94-96`、`:522-529`、`:341`；后端 `reporting_api.py:97` |
 | WFC-REPORTING-F001-NFR002 | `PENDING` | 性能 | 页面首屏（关系列表 + 人员下拉候选）的响应时间目标 | 需要容量输入：本机并发用户数、汇报关系条数、人员档案条数 | 缺容量输入，暂不可验收；输入模板见 `docs/input-packs/templates/07-capacity-scenarios.csv`，容量场景见 `docs/input-packs/09-nonfunctional-acceptance-input.md` |
-| WFC-REPORTING-F001-NFR003 | `CONFIRMED` | 可用性 / 可访问性 | 筛选区日期控件具备 `aria-label="按生效日期筛选"`，上级 / 下拉具备 `aria-label="按上级筛选"` / `aria-label="按下级筛选"`；关系图具备 `aria-label="汇报关系图"`；表格行键为 `id`；关系类型不只依赖颜色，同时输出「直属 / 虚线」文字 | 键盘与屏幕阅读器人工检查 | `ReportingWorkspace.tsx:482`、`:492`、`:505`、`:518`、`:598`；规范 §7 状态不只依赖颜色的要求 |
+| WFC-REPORTING-F001-NFR003 | `CONFIRMED` | 可用性 / 可访问性 | 筛选区日期控件具备 `aria-label="按时点日期筛选"`，上级 / 下拉具备 `aria-label="按上级筛选"` / `aria-label="按下级筛选"`；关系图具备 `aria-label="汇报关系图"`；表格行键为 `id`；关系类型不只依赖颜色，同时输出「直属 / 虚线」文字 | 键盘与屏幕阅读器人工检查 | `ReportingWorkspace.tsx:482`、`:492`、`:505`、`:518`、`:598`；规范 §7 状态不只依赖颜色的要求 |
 | WFC-REPORTING-F001-NFR004 | `CONFIRMED` | 兼容 | 页面使用仓库锁定的 Ant Design 6.5.2 组件，不使用已废弃属性 | 生产构建 `npm run build` | D-090；`docs/design/antd-page-interaction-standard.md` §2；`node scripts/check-antd-usage.mjs` 0 违规 |
 | WFC-REPORTING-F001-NFR005 | `CONFIRMED` | 复用 | 页面骨架、筛选栏、表格与空态统一使用 `WorkspaceShell`、`FilterBar`、`DataTable`、`EmptyState`，不在本能力域内出现第二套写法 | 全站一致性 | D-091；`apps/web/src/business/components/WorkspaceShell.tsx`、`FilterBar.tsx`、`DataTable.tsx`、`EmptyState.tsx` |
 | WFC-REPORTING-F001-NFR006 | `CONFIRMED` | 可观测 | 每次请求返回 `trace_id`，写入审计行的 `trace_id` 与响应一致，可用于按请求串起页面操作与审计记录 | 本机开发库 | `apps/api/src/hris/core/errors.py:24-38`、`reporting_service.py:327-357`、`models.py:997` |
@@ -353,7 +353,7 @@
 - 前置数据：至少 1 条 `direct` 关系（上级 A、下级 B、`effective_from=2026-01-01`、`effective_to` 为空）。
 - Given：账号具备 `ORGANIZATION_VIEW`，进入「组织管理 › 汇报关系」。
 - When：页面加载完成。
-- Then：请求为 `GET /api/v1/workforce/reporting-relations?page=1&page_size=20`；表格出现该关系，列「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 操作」齐全；关系类型显示蓝色「直属」Tag；失效日期渲染为「长期有效」。
+- Then：请求为 `GET /api/v1/workforce/reporting-relations?status=active&page=1&page_size=20`；表格出现该关系，列「上级 / 下级 / 关系类型 / 生效日期 / 失效日期 / 状态 / 操作」齐全；关系类型显示蓝色「直属」Tag；失效日期渲染为「长期有效」。
 - 数据库/事件/审计证据：`reporting_relations` 中该行被返回；本次为只读操作，不产生审计行。
 - 自动化层级：前端单元测试 + 后端集成测试。
 
@@ -480,7 +480,7 @@
 ## 16. 迁移、发布与回滚
 
 - 现有数据影响：本功能管理的 `reporting_relations` 表已存在于本机库，本轮无结构变更、无数据迁移。
-- 数据迁移与校验：不适用——本功能不提供导入功能；关系数据只能通过页面新增与结束产生。
+- 数据迁移与校验：新增导入接口复用现有关系表，不迁移或清理已有数据。预检不保留关系和审计写入，确认导入重新校验；任一错误整批不写入。
 - 功能开关或模块启用：没有功能开关；入口按 `WORKFORCE_ADMIN` 权限显隐（`navigation.ts:51-56`）。
 - 发布顺序：后端接口已在库；前端页面随 Web 构建发布。读权限放宽后端先发布、前端后发布不会造成中间态不一致（前端在放宽前就会 403，放宽后自动恢复）。
 - 升级兼容：`relation_type` 取值集合与生效区间语义不变，既有消费者不受影响。

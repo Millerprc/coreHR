@@ -49,6 +49,7 @@ export function OrganizationVersionDrawer({
   const [hrgLoading, setHrgLoading] = useState(false)
   const [hrgError, setHrgError] = useState<string | null>(null)
   const [hrgTouched, setHrgTouched] = useState(false)
+  const [leaderTouched, setLeaderTouched] = useState(false)
   const [relationLoading, setRelationLoading] = useState(false)
   const [relationError, setRelationError] = useState<string | null>(null)
   const effectiveDate = Form.useWatch("effective_date", form) as string | undefined
@@ -75,30 +76,36 @@ export function OrganizationVersionDrawer({
     setRelationError(null)
     setRelationLoading(false)
     setHrgTouched(false)
+    setLeaderTouched(false)
     setPeople([])
     void organizationDirectory(token, "persons").then((nextPeople) => {
       if (!active) return
       setPeople(nextPeople)
-      if (mode === "create") form.setFieldsValue({ hrg_person_ids: [] })
+      if (mode === "create") form.setFieldsValue({ hrg_person_ids: [], leader_person_ids: [] })
     }).catch((caught: unknown) => {
-      if (active) setHrgError(caught instanceof Error ? caught.message : "HRG选项加载失败，请关闭后重试")
+      if (active) setHrgError(caught instanceof Error ? caught.message : "人员选项加载失败，请关闭后重试")
     }).finally(() => { if (active) setHrgLoading(false) })
     return () => { active = false }
   }, [current, form, initialStatus, mode, open, token])
 
   useEffect(() => {
-    if (!open || mode !== "version" || !current || hrgTouched) return
+    if (!open || mode !== "version" || !current) return
     let active = true
     setRelationLoading(true)
     setRelationError(null)
     // ORG-HRG-20261119: 未主动编辑HRG时按目标日期展示，保存省略字段以保留已有未来关联。
     void organizationApi.relations(token, current.id, effectiveDate || localDate()).then((relations) => {
-      if (active) form.setFieldsValue({ hrg_person_ids: relations.hrg_person_ids ?? [] })
+      if (!active) return
+      // ORG-CONTACTS-20261201: 两种人员字段各自跟踪编辑，未修改时随目标日期回显。
+      form.setFieldsValue({
+        ...(!hrgTouched ? { hrg_person_ids: relations.hrg_person_ids ?? [] } : {}),
+        ...(!leaderTouched ? { leader_person_ids: relations.leader_person_ids } : {}),
+      })
     }).catch((caught: unknown) => {
-      if (active) setRelationError(caught instanceof Error ? caught.message : "HRG关联加载失败")
+      if (active) setRelationError(caught instanceof Error ? caught.message : "人员关联加载失败")
     }).finally(() => { if (active) setRelationLoading(false) })
     return () => { active = false }
-  }, [open, mode, current, effectiveDate, hrgTouched, token, form])
+  }, [open, mode, current, effectiveDate, hrgTouched, leaderTouched, token, form])
 
   async function submit(values: Record<string, unknown>): Promise<void> {
     if (hrgLoading || hrgError || relationLoading || relationError) return
@@ -111,6 +118,7 @@ export function OrganizationVersionDrawer({
       parent_organization_id: values.parent_organization_id ?? null,
       country_code: values.country_code || null,
       ...(mode === "create" || hrgTouched ? { hrg_person_ids: values.hrg_person_ids ?? [] } : {}),
+      ...(mode === "create" || leaderTouched ? { leader_person_ids: values.leader_person_ids ?? [] } : {}),
       ...(mode === "create"
         ? {
             effective_from: values.effective_date,
@@ -158,6 +166,10 @@ export function OrganizationVersionDrawer({
         </Form.Item>
         <Form.Item label="国家或地区代码" name="country_code">
           <Input maxLength={3} placeholder="例如 CN" />
+        </Form.Item>
+        {/* ORG-CONTACTS-20261201: 新建及树内变更入口同样支持维护部门负责人。 */}
+        <Form.Item label="部门负责人（最多三人）" name="leader_person_ids" rules={[{ type: "array", max: 3, message: "部门负责人最多选择三人" }]}>
+          <Select mode="multiple" maxCount={3} allowClear showSearch optionFilterProp="label" onChange={() => setLeaderTouched(true)} loading={hrgLoading || relationLoading} disabled={hrgLoading || relationLoading || Boolean(hrgError || relationError)} options={people.map((person) => ({ value: person.id, label: `${person.display_name ?? person.name ?? person.id} (${person.employee_number ?? person.id})` }))} />
         </Form.Item>
         <Form.Item label="HRG（最多三人）" name="hrg_person_ids" rules={[{ type: "array", max: 3, message: "HRG最多选择三人" }]}>
           <Select mode="multiple" maxCount={3} allowClear showSearch optionFilterProp="label" onChange={() => setHrgTouched(true)} loading={hrgLoading || relationLoading} disabled={hrgLoading || relationLoading || Boolean(hrgError || relationError)} options={people.map((person) => ({ value: person.id, label: `${person.display_name ?? person.name ?? person.id} (${person.employee_number ?? person.id})` }))} />

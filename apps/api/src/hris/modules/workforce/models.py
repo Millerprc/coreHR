@@ -22,6 +22,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from hris.shared.db.base import Base, TimestampMixin, UuidPrimaryKeyMixin
@@ -333,6 +334,10 @@ class RevenueTarget(UuidPrimaryKeyMixin, TimestampMixin, Base):
 
 class Person(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "persons"
+    # EMP-IMPORT-20261130: preserve initialization fields independently of display name.
+    nickname: Mapped[str | None] = mapped_column(String(200))
+    first_work_date: Mapped[date | None] = mapped_column(Date)
+    notes: Mapped[str | None] = mapped_column(String(1000))
     __table_args__ = (
         CheckConstraint(
             "employee_number IS NULL OR employee_number ~ '^[0-9]{6}$'",
@@ -605,6 +610,11 @@ class EducationRecord(UuidPrimaryKeyMixin, TimestampMixin, Base):
     major_name_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
     major_name_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
     masked_major_name: Mapped[str | None] = mapped_column(String(200))
+    # PEOPLE-RESUME-20261201: nullable encrypted additions preserve old records.
+    education_description_key_version: Mapped[str | None] = mapped_column(String(50))
+    education_description_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    education_description_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    masked_education_description: Mapped[str | None] = mapped_column(String(300))
 
 
 class WorkExperience(UuidPrimaryKeyMixin, TimestampMixin, Base):
@@ -638,9 +648,48 @@ class WorkExperience(UuidPrimaryKeyMixin, TimestampMixin, Base):
     job_title_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
     job_title_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
     masked_job_title: Mapped[str | None] = mapped_column(String(200))
+    job_description_key_version: Mapped[str | None] = mapped_column(String(50))
+    job_description_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    job_description_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    masked_job_description: Mapped[str | None] = mapped_column(String(300))
+
+
+class ProjectExperience(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "project_experiences"
+    __table_args__ = (
+        CheckConstraint("project_end_date IS NULL OR project_end_date >= project_start_date", name="project_period_order"),
+        CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="effective_period_order"),
+    )
+    person_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("persons.id"), nullable=False, index=True)
+    project_start_date: Mapped[date] = mapped_column(Date)
+    project_end_date: Mapped[date | None] = mapped_column(Date)
+    effective_from: Mapped[date] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    project_name_key_version: Mapped[str] = mapped_column(String(50))
+    project_name_nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    project_name_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    masked_project_name: Mapped[str] = mapped_column(String(300))
+    project_responsibilities_key_version: Mapped[str] = mapped_column(String(50))
+    project_responsibilities_nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    project_responsibilities_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    masked_project_responsibilities: Mapped[str] = mapped_column(String(300))
 
 
 class FamilyMember(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    # PEOPLE-FAMILY-20261201: existing family rows are the single source, no emergency-contact copy.
+    is_emergency_contact: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    phone_key_version: Mapped[str | None] = mapped_column(String(50))
+    phone_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    phone_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    masked_phone: Mapped[str | None] = mapped_column(String(300))
+    occupation_key_version: Mapped[str | None] = mapped_column(String(50))
+    occupation_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    occupation_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    masked_occupation: Mapped[str | None] = mapped_column(String(300))
+    notes_key_version: Mapped[str | None] = mapped_column(String(50))
+    notes_nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    notes_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    masked_notes: Mapped[str | None] = mapped_column(String(300))
     __tablename__ = "family_members"
     __table_args__ = (
         CheckConstraint(
@@ -753,7 +802,11 @@ class EmploymentLegalEntityRelation(UuidPrimaryKeyMixin, TimestampMixin, Base):
 
 class EmploymentAssignment(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "employment_assignments"
+    # EMP-IMPORT-20261130: the employee's selected grade is not the job's allowed range.
+    level_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("job_dimensions.id"))
+    grade_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("job_dimensions.id"))
     __table_args__ = (
+        CheckConstraint("(level_id IS NULL) = (grade_id IS NULL)", name="level_grade_pair"),
         CheckConstraint(
             "effective_to IS NULL OR effective_to >= effective_from",
             name="effective_period_order",
@@ -806,6 +859,20 @@ class OrganizationPersonRelation(UuidPrimaryKeyMixin, TimestampMixin, Base):
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_to: Mapped[date | None] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(String(500))
+
+
+class AssignmentWorkLocation(UuidPrimaryKeyMixin, Base):
+    # 工作地归属一条主职或兼岗；独立生效，不覆盖人员或任职历史。
+    __tablename__ = "assignment_work_locations"
+    __table_args__ = (
+        CheckConstraint("(assignment_id IS NULL) <> (concurrent_id IS NULL)", name="one_relation"),
+        UniqueConstraint("assignment_id", "effective_from"),
+        UniqueConstraint("concurrent_id", "effective_from"),
+    )
+    assignment_id: Mapped[UUID | None] = mapped_column(ForeignKey("employment_assignments.id"))
+    concurrent_id: Mapped[UUID | None] = mapped_column(ForeignKey("organization_person_relations.id"))
+    effective_from: Mapped[date] = mapped_column(Date)
+    work_location_code: Mapped[str | None] = mapped_column(String(100))
 
 
 class ReportingRelation(UuidPrimaryKeyMixin, TimestampMixin, Base):
@@ -983,7 +1050,32 @@ class HeadcountSnapshot(UuidPrimaryKeyMixin, TimestampMixin, Base):
 
 class RecruitmentRequest(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "recruitment_requests"
+    # ATS-CONTACTS：按选人顺序保存内部联系人，角色不是审批人或对外招聘联系方式。
+    leader_person_ids: Mapped[list[UUID]] = mapped_column(ARRAY(Uuid()), default=list, server_default="{}")
+    hrg_person_ids: Mapped[list[UUID]] = mapped_column(ARRAY(Uuid()), default=list, server_default="{}")
+    # 招聘需求可挂多个工作地；不为历史职位猜测城市。
+    work_location_codes: Mapped[list[str]] = mapped_column(ARRAY(String(100)), default=list, server_default="{}")
+    revision: Mapped[int] = mapped_column(Integer, server_default="1", nullable=False)
+    pending_change_submission_id: Mapped[UUID | None] = mapped_column(ForeignKey("bpms_submissions.id"))
+    # ATS: null type identifies historical demand-only records; never publish them as approved.
+    recruitment_type_code: Mapped[str | None] = mapped_column(String(100))
+    campus_batch_code: Mapped[str | None] = mapped_column(String(50))
+    position_title: Mapped[str | None] = mapped_column(String(200))
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    jd: Mapped[str | None] = mapped_column(Text)
+    salary_min: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    salary_max: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    salary_period: Mapped[str | None] = mapped_column(String(10))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bpms_submission_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("bpms_submissions.id"))
     __table_args__ = (
+        # 与已部署的招聘审批迁移保持同名；无需重建约束。
+        UniqueConstraint("bpms_submission_id", name="uq_ats_request_submission"),
+        UniqueConstraint("pending_change_submission_id", name="uq_ats_pending_change"),
+        CheckConstraint("cardinality(leader_person_ids) <= 3", name="leader_person_ids_limit"),
+        CheckConstraint("cardinality(hrg_person_ids) <= 3", name="hrg_person_ids_limit"),
         CheckConstraint("requested_count > 0", name="requested_count_positive"),
     )
 
@@ -1008,6 +1100,16 @@ class RecruitmentRequest(UuidPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     workflow_instance_id: Mapped[UUID | None] = mapped_column(Uuid)
+
+
+class RecruitmentChange(Base):
+    """发布单的审批提案单独保存；任何未批准的字段均不进入候选人端。"""
+    __tablename__ = "ats_recruitment_changes"
+    submission_id: Mapped[UUID] = mapped_column(ForeignKey("bpms_submissions.id"), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(ForeignKey("recruitment_requests.id"), index=True)
+    base_revision: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    proposed: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
 class HrEvent(UuidPrimaryKeyMixin, TimestampMixin, Base):

@@ -1,7 +1,7 @@
 {
   "$comment": "coreHR Pencil 画板登记表。规范 docs/design/antd-page-interaction-standard.md §10.2 要求功能需求文档登记画板 ID 与 Review 状态；本文件是该登记的机器可读副本。",
   "schemaVersion": "1.2",
-  "generatedAt": "2026-10-24",
+  "generatedAt": "2026-12-03",
   "source": {
     "pencilFile": "C:\\Users\\83289\\Documents\\HRMS\\coreHR.pen",
     "note": "Pencil 源文件在仓库之外，不进版本控制；预览图与本表在仓库内。",
@@ -11,6 +11,8 @@
       "note": "仅 Noto Sans SC 与 Inter 被 Pencil 判定合法；改用 Microsoft YaHei / Source Han Sans SC / PingFang SC 会退化渲染。"
     },
     "integrity": {
+      "snapshotDate": "2026-10-24",
+      "scope": "以下计数和指纹为十月留存，不校验当前设计文件。",
       "sizeBytes": 1115690,
       "sha256Prefix": "4eb6b07d67e6379cefc633bccc63608a",
       "topLevelNodes": 26,
@@ -31,7 +33,8 @@
     ]
   },
   "reviewStatus": {
-    "current": "PROTOTYPE_APPROVED",
+    "current": "MIXED",
+    "scope": "按画板逐项读取 reviewStatus。2026-10-24 的签字仅适用于当时已批准的批次，不包括后续原型。",
     "target": "PROTOTYPE_APPROVED",
     "rule": "只有用户签字后才能改为 PROTOTYPE_APPROVED；改动状态必须同时更新本表与对应功能需求文档的 §10.4。",
     "pendingUserConfirmations": [],
@@ -39,6 +42,13 @@
     "signedBy": "产品决策人"
   },
   "artboards": [
+    {"id":"ZrGxa","name":"简历筛选 · MillerLocke × 助理","version":"v0.2","size":{"width":1440,"height":990},"reviewStatus":"PROTOTYPE_APPROVED","signedAt":"2026-12-03","preview":"docs/review/pen-prototypes/ZrGxa.png","breadcrumb":["招聘管理","应聘记录","简历筛选"],"note":"评分说明框按最终确认与备注一致，为多行纯文本，无富文本工具栏。"},
+    {"id":"Dg2MO","name":"工作台 B · 统一收件箱","version":"v0.3","size":{"width":1440,"height":900},"reviewStatus":"PROTOTYPE_APPROVED","signedAt":"2026-12-03","preview":"docs/review/pen-prototypes/Dg2MO.png","breadcrumb":["工作台"]},
+    {"id":"KMXWL","name":"工作台 B · 从事项办理","version":"v0.3","size":{"width":1440,"height":900},"reviewStatus":"PROTOTYPE_APPROVED","signedAt":"2026-12-03","preview":"docs/review/pen-prototypes/KMXWL.png","breadcrumb":["工作台","办理审批"]},
+    {"id":"j1XlK","name":"工作台 · 我的待办与消息","version":"v0.1","size":{"width":1440,"height":868},"reviewStatus":"SUPERSEDED","preview":"docs/review/pen-prototypes/j1XlK.png","breadcrumb":["工作台"]},
+    {"id":"uKszx","name":"工作台 · 就地办理审批","version":"v0.1","size":{"width":1440,"height":868},"reviewStatus":"SUPERSEDED","preview":"docs/review/pen-prototypes/uKszx.png","breadcrumb":["工作台","办理审批"]},
+    {"id":"qhIfb","name":"应聘记录 · 全部投递","version":"v0.1","size":{"width":1440,"height":930},"reviewStatus":"PROTOTYPE_APPROVED","signedAt":"2026-12-03","breadcrumb":["招聘管理","应聘记录"]},
+    {"id":"f3kdul","name":"应聘记录 · 安排面试","version":"v0.1","size":{"width":1440,"height":930},"reviewStatus":"PROTOTYPE_APPROVED","signedAt":"2026-12-03","breadcrumb":["招聘管理","应聘记录"]},
     {
       "id": "op8Nx",
       "name": "职位管理 · 组织管理 v1.0",

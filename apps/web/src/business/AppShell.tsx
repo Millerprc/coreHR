@@ -3,20 +3,19 @@
 
 import {
   Alert,
-  Button,
-  Card,
+  Button, Dropdown,
   Layout,
   Menu,
-  Skeleton,
-  Space,
-  Tag,
+  Tabs,
   Tooltip,
   Typography,
 } from "antd"
+import { ChevronsUpDown, LogOut, PanelLeft } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
-import { getLicense, getPageCount, logout } from "./client"
-import { MetricStrip } from "./components/MetricStrip"
+import { getLicense, logout } from "./client"
+import { WorkspaceIcon } from "./components/WorkspaceIcon"
+import { WorkbenchInbox } from "./features/workbench/WorkbenchInbox"
 import { DictionaryWorkspace } from "./features/configuration/DictionaryWorkspace"
 import { GovernanceWorkspace } from "./features/governance/GovernanceWorkspace"
 import { LicenseBadge } from "./features/license/LicenseBadge"
@@ -33,20 +32,28 @@ import { AccountWorkspace } from "./features/platform/AccountWorkspace"
 import { AuditLogWorkspace } from "./features/platform/AuditLogWorkspace"
 import { AttendanceWorkspace } from "./features/attendance/AttendanceWorkspace"
 import { LifecycleWorkspace } from "./features/lifecycle/LifecycleWorkspace"
+import { ApplicationPanel } from "./features/lifecycle/ApplicationPanel"
+import { CandidatePanel } from "./features/lifecycle/CandidatePanel"
+import { WorkflowPanel } from "./features/lifecycle/WorkflowPanel"
+import { BpmsWorkspace } from "./features/bpms/BpmsWorkspace"
 import { MessageBell } from "./features/messaging/MessageBell"
 import { OrganizationDetailWorkspace } from "./features/organization/OrganizationDetailWorkspace"
 import { OrganizationWorkspace } from "./features/organization/OrganizationWorkspace"
 import { PositionWorkspace } from "./features/organization/PositionWorkspace"
 import { ReportingWorkspace } from "./features/organization/ReportingWorkspace"
 import { HeadcountWorkspace } from "./features/workforce/HeadcountWorkspace"
-import { HistoricalRosterWorkspace } from "./features/workforce/HistoricalRosterWorkspace"
 import { PeopleWorkspace } from "./features/workforce/PeopleWorkspace"
+import { PeopleBasicData } from "./features/workforce/PeopleBasicData"
 import { RecruitmentWorkspace } from "./features/workforce/RecruitmentWorkspace"
-import { workforceApi } from "./features/workforce/api"
+import { RecruitmentBasicData } from "./features/workforce/RecruitmentBasicData"
 import {
   isWorkspaceKey,
+  lifecycleRoutes,
   organizationDetailRouteFromHash,
   organizationWorkspaceKeys,
+  peopleWorkspaceKeys,
+  recruitmentWorkspaceKeys,
+  peopleHistoryFromHash,
   workspaceFromHash,
   workspaces,
 } from "./navigation"
@@ -65,97 +72,6 @@ interface AppShellProps {
 }
 
 
-interface DashboardCounts {
-  readonly organizations: number
-  readonly persons: number
-  readonly jobs: number
-  readonly legalEntities: number
-  readonly headcountPlans: number
-}
-
-
-function DashboardWorkspace({
-  token,
-  onNavigate,
-}: {
-  readonly token: string
-  readonly onNavigate: (key: WorkspaceKey) => void
-}) {
-  const [counts, setCounts] = useState<DashboardCounts | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    void Promise.all([
-      workforceApi.organizations(token).then((items) => items.length),
-      getPageCount("/api/v1/workforce/persons", token),
-      getPageCount("/api/v1/workforce/jobs", token),
-      getPageCount("/api/v1/workforce/legal-entities", token),
-      getPageCount("/api/v1/workforce/headcount-plans", token),
-    ])
-      .then(([organizations, persons, jobs, legalEntities, headcountPlans]) => {
-        setCounts({ organizations, persons, jobs, legalEntities, headcountPlans })
-      })
-      .catch((caught) => setError(caught instanceof Error ? caught.message : "工作台加载失败"))
-  }, [token])
-
-  return (
-    <section aria-labelledby="dashboard-title" className="workspace-section">
-      <div className="workspace-heading">
-        <div>
-          <Typography.Title id="dashboard-title" level={2}>工作台</Typography.Title>
-          <Typography.Paragraph type="secondary">查看基础人力数据，并进入当前已经开放的管理工作区。</Typography.Paragraph>
-        </div>
-        <Tag color="processing">第一阶段 Core HR</Tag>
-      </div>
-      {error && <Alert type="error" showIcon title={error} />}
-      {!counts ? <Skeleton active paragraph={{ rows: 6 }} /> : (
-        /* Requirement: D-091 — 指标条统一由公共组件承载，工作台与职位管理共用同一结构。 */
-        <MetricStrip items={[
-          { label: "有效组织", value: counts.organizations },
-          { label: "人员档案", value: counts.persons },
-          { label: "职务", value: counts.jobs },
-          { label: "法人主体", value: counts.legalEntities },
-          { label: "编制月度版本", value: counts.headcountPlans },
-        ]} />
-      )}
-      {/* Requirement: ORG-PROT-001 — 工作台入口与组织管理菜单使用同一套产品术语。 */}
-      <div className="workspace-entry-grid">
-        <Card variant="outlined" title="基础资料">
-          <Typography.Paragraph>维护稳定业务代码、字典层级和启停状态。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("configuration")}>进入基础资料</Button>
-        </Card>
-        <Card variant="outlined" title="部门管理">
-          <Typography.Paragraph>维护当前组织树、未来变更、法人、负责人、BP及财务维度。</Typography.Paragraph>
-          <Button type="primary" onClick={() => onNavigate("organization")}>进入部门管理</Button>
-        </Card>
-        <Card variant="outlined" title="人员中心">
-          <Typography.Paragraph>维护自然人、劳动关系、主组织职务和协议关系。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("people")}>进入人员中心</Button>
-        </Card>
-        <Card variant="outlined" title="编制管理">
-          <Typography.Paragraph>维护月度编制、占编规则、冻结和快照结果。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("headcount")}>进入编制管理</Button>
-        </Card>
-        <Card variant="outlined" title="招聘需求">
-          <Typography.Paragraph>创建招聘需求并查看不阻断业务的编制参考。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("recruitment")}>进入招聘需求</Button>
-        </Card>
-        <Card variant="outlined" title="职位管理">
-          <Typography.Paragraph>维护职位、独立职务、三级分类及多个职级职等区间。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("positions")}>进入职位管理</Button>
-        </Card>
-        <Card variant="outlined" title="汇报关系">
-          <Typography.Paragraph>维护上下级汇报链路，支持直属与虚线关系，并查看关系图。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("reporting")}>进入汇报关系</Button>
-        </Card>
-        <Card variant="outlined" title="操作日志">
-          <Typography.Paragraph>查询关键业务动作的审计留痕，支持按时间、动作与对象筛选并导出。</Typography.Paragraph>
-          <Button onClick={() => onNavigate("audit")}>进入操作日志</Button>
-        </Card>
-      </div>
-    </section>
-  )
-}
 
 
 function PendingWorkspace({ label }: { readonly label: string }) {
@@ -169,12 +85,18 @@ function PendingWorkspace({ label }: { readonly label: string }) {
 
 
 export function AppShell({ token, user, onSignedOut }: AppShellProps) {
-  const [selected, setSelected] = useState<WorkspaceKey>(() => workspaceFromHash(window.location.hash))
+  const lifecycleAdmin = user.permissions.includes("*") || user.permissions.includes("LIFECYCLE_ADMIN")
+  const [selected, setSelected] = useState<WorkspaceKey>(() => workspaceFromHash(window.location.hash, lifecycleAdmin))
+  const [peopleHistoryEntry, setPeopleHistoryEntry] = useState(() => peopleHistoryFromHash(window.location.hash))
   const [organizationDetailRoute, setOrganizationDetailRoute] = useState<OrganizationDetailRoute | null>(
     () => organizationDetailRouteFromHash(window.location.hash),
   )
   const [signingOut, setSigningOut] = useState(false)
-  const [openMenuKeys, setOpenMenuKeys] = useState<readonly string[]>(["organization-management"])
+  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [narrow, setNarrow] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [openMenuKeys, setOpenMenuKeys] = useState<readonly string[]>(() =>
+    recruitmentWorkspaceKeys.includes(selected) ? ["recruitment-management"] : ["organization-management"])
   // Requirement: D-108 — 授权状态只由后端给出；读取失败时按未授权（只读演示）处理。
   const [license, setLicense] = useState<LicenseState | null>(null)
   const [licenseLoaded, setLicenseLoaded] = useState(false)
@@ -205,21 +127,37 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
     window.location.hash = key
     setSelected(key)
     setOrganizationDetailRoute(null)
+    setPeopleHistoryEntry(false)
   }, [])
 
   useEffect(() => {
     const handleHashChange = () => {
-      setSelected(workspaceFromHash(window.location.hash))
+      const target = workspaceFromHash(window.location.hash, lifecycleAdmin)
+      // LIFECYCLE-NAV-20261201: 旧书签保留；普通审批人继续进入自己的流程中心。
+      if (window.location.hash.split("?", 1)[0] === "#lifecycle") {
+        window.history.replaceState(null, "", `#${target}`)
+      }
+      setSelected(target)
+      setPeopleHistoryEntry(peopleHistoryFromHash(window.location.hash))
       setOrganizationDetailRoute(organizationDetailRouteFromHash(window.location.hash))
     }
+    handleHashChange()
     window.addEventListener("hashchange", handleHashChange)
     return () => window.removeEventListener("hashchange", handleHashChange)
-  }, [])
+  }, [lifecycleAdmin])
+
+  // PEOPLE-TIMEPOINT-20261201: retain the old history bookmark without a duplicate menu.
+  useEffect(() => {
+    if (window.location.hash.replace(/^#/, "").split("?", 1)[0] === "historical-roster") {
+      window.history.replaceState(null, "", "#people?view=history")
+    }
+  }, [selected, peopleHistoryEntry])
 
   const visibleWorkspaces = useMemo(
     // Requirement: WFC-POSITION-R20261118 — 基础资料是共享宿主页，各页签独立鉴权。
     () => workspaces.filter((workspace) => !workspace.permission || can(workspace.permission)
-      || (workspace.key === "configuration" && (can("WORKFORCE_ADMIN") || can("ORGANIZATION_VIEW")))),
+      || (workspace.key === "configuration" && (can("WORKFORCE_ADMIN") || can("ORGANIZATION_VIEW")))
+      || (workspace.key === "people" && can("PERSON_VIEW"))),
     [can],
   )
 
@@ -245,36 +183,61 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
         disabled: !workspace.available,
       } : null
     }
+    // UI-NAV-LEVEL：仅顶层入口带装饰图标；子菜单保留缩进、文字及必要的授权状态。
+    const topItem = (key: WorkspaceKey) => {
+      const entry = item(key)
+      return entry && { ...entry, icon: <WorkspaceIcon name={key} /> }
+    }
     const organizationChildren = organizationWorkspaceKeys
       .map(item)
       .filter((workspace): workspace is NonNullable<typeof workspace> => workspace !== null)
+    const lifecycleChildren = lifecycleRoutes.map(({ key }) => item(key)).filter(child => child !== null)
     const standalone = visibleWorkspaces
-      .filter((workspace) => workspace.key !== "dashboard" && !organizationWorkspaceKeys.includes(workspace.key))
-      .map((workspace) => ({
-        key: workspace.key,
-        label: menuLabel(workspace),
-        disabled: !workspace.available,
-      }))
+      .filter((workspace) => workspace.key !== "dashboard" && !organizationWorkspaceKeys.includes(workspace.key) && !peopleWorkspaceKeys.includes(workspace.key))
+      .map(workspace => {
+        if (recruitmentWorkspaceKeys.includes(workspace.key)) return null
+        if (!lifecycleRoutes.some(route => route.key === workspace.key)) return topItem(workspace.key)
+        return workspace.key === lifecycleChildren[0]?.key
+          ? { key: "lifecycle-management", icon: <WorkspaceIcon name="lifecycle-management" />, label: "员工生命周期", children: lifecycleChildren }
+          : null
+      })
 
+    const peopleChildren = peopleWorkspaceKeys.map(item)
+      .filter((workspace): workspace is NonNullable<typeof workspace> => workspace !== null)
+    const recruitmentChildren = recruitmentWorkspaceKeys.map(item).filter(child => child !== null)
     // Requirement: ORG-PROT-001 — 组织管理菜单展开后呈现部门、职位、编制和基础资料入口。
+    // PEOPLE-DICT-20261201: personnel dictionaries share the personnel navigation group.
     return [
-      item("dashboard"),
+      topItem("dashboard"),
+      recruitmentChildren.length ? {
+        key: "recruitment-management", label: "招聘管理", icon: <WorkspaceIcon name="recruitment-management" />,
+        children: recruitmentChildren,
+      } : null,
       organizationChildren.length ? {
         key: "organization-management",
         label: "组织管理",
+        icon: <WorkspaceIcon name="organization-management" />,
         children: organizationChildren,
       } : null,
+      peopleChildren.length ? { key: "people-management", label: "人员中心", icon: <WorkspaceIcon name="people-management" />, children: peopleChildren } : null,
       ...standalone,
     ].filter((workspace): workspace is NonNullable<typeof workspace> => workspace !== null)
   }, [visibleWorkspaces, isModuleLocked])
 
   const selectedWorkspace = workspaces.find((workspace) => workspace.key === selected)
   const selectedInOrganization = organizationWorkspaceKeys.includes(selected)
+  const selectedInPeople = peopleWorkspaceKeys.includes(selected)
+  const selectedInRecruitment = selected === "recruitment" || selected.startsWith("recruitment-")
+  const lifecycleRoute = lifecycleRoutes.find(route => route.key === selected)
   // Requirement: D-091 — 面包屑分组与画板一致：组织管理分组内的入口带分组名，
   // 操作日志按画板归在「数据治理」分组下。
   const breadcrumbGroup = selectedInOrganization
     ? "组织管理"
-    : selected === "audit" ? "数据治理" : null
+    : selectedInPeople ? "人员中心" : selectedInRecruitment ? "招聘管理" : lifecycleRoute ? "员工生命周期" : selected === "audit" ? "数据治理" : null
+
+  useEffect(() => {
+    if (selectedInRecruitment) setOpenMenuKeys(keys => keys.includes("recruitment-management") ? keys : [...keys, "recruitment-management"])
+  }, [selectedInRecruitment])
 
   useEffect(() => {
     if (!selectedInOrganization) return
@@ -282,6 +245,17 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
       ? current
       : [...current, "organization-management"])
   }, [selected, selectedInOrganization])
+
+  useEffect(() => {
+    if (!selectedInPeople) return
+    setOpenMenuKeys((current) => current.includes("people-management") ? current : [...current, "people-management"])
+  }, [selected, selectedInPeople])
+
+  useEffect(() => {
+    if (lifecycleRoute && lifecycleAdmin) {
+      setOpenMenuKeys(current => current.includes("lifecycle-management") ? current : [...current, "lifecycle-management"])
+    }
+  }, [lifecycleRoute, lifecycleAdmin])
 
   async function signOut(): Promise<void> {
     setSigningOut(true)
@@ -293,8 +267,6 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
   if (selected === "configuration") {
     content = <DictionaryWorkspace
       token={token}
-      canViewGeneral={can("CONFIGURATION_VIEW")}
-      canAdmin={can("CONFIGURATION_ADMIN")}
       canAdminWorkforce={can("WORKFORCE_ADMIN")}
       canViewOrganization={can("ORGANIZATION_VIEW")}
       canAdminOrganization={can("ORGANIZATION_ADMIN")}
@@ -312,10 +284,20 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
       <OrganizationWorkspace token={token} canAdmin={can("ORGANIZATION_ADMIN")} />
     )
   } else if (selected === "people") {
-    content = <PeopleWorkspace token={token} canAdmin={can("WORKFORCE_ADMIN")} />
-  } else if (selected === "historical-roster") {
-    // Requirement: D-102 — 历史花名册是独立列表页，挂在人员中心之后。
-    content = <HistoricalRosterWorkspace token={token} />
+    // A roster-only viewer must not gain sensitive archive or write access by consolidation.
+    content = can("PERSON_VIEW") ? <PeopleWorkspace
+      key={`${token}:${peopleHistoryEntry}`}
+      token={token}
+      canAdmin={can("WORKFORCE_ADMIN") && can("PERSON_SENSITIVE_VIEW")}
+      canViewArchive={can("PERSON_SENSITIVE_VIEW")}
+      canEditPersonalContacts={can("PERSON_VIEW") && can("PERSON_EDIT_BASIC") && can("PERSON_SENSITIVE_VIEW")}
+      canRevealPersonal={can("PERSON_SENSITIVE_REVEAL")}
+      canViewHistory={can("PERSON_VIEW")}
+      canViewOrganizations={can("ORGANIZATION_VIEW")}
+      initialHistoryMode={peopleHistoryEntry}
+    /> : <Alert type="warning" title="无权访问人员档案" />
+  } else if (selected === "people-configuration") {
+    content = can("WORKFORCE_ADMIN") ? <PeopleBasicData token={token} /> : <Alert type="warning" title="无权访问人员基础资料" />
   } else if (selected === "positions") {
     content = <PositionWorkspace token={token} canAdmin={can("WORKFORCE_ADMIN")} />
   } else if (selected === "reporting") {
@@ -326,14 +308,28 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
     content = <HeadcountWorkspace token={token} canAdmin={can("WORKFORCE_ADMIN")} />
   } else if (selected === "recruitment") {
     content = <RecruitmentWorkspace token={token} canAdmin={can("LIFECYCLE_ADMIN")} />
-  } else if (selected === "lifecycle") {
-    // Requirement: D-108 — 受授权管理的模块在未授权时写操作禁用，读操作保留。
-    content = (
-      <LifecycleWorkspace
-        token={token}
-        canAdmin={can("LIFECYCLE_ADMIN") && moduleWriteAllowed(license, "lifecycle")}
-      />
-    )
+  } else if (selected === "recruitment-configuration") {
+    content = can("LIFECYCLE_ADMIN") ? <RecruitmentBasicData token={token} /> : <Alert type="warning" title="无权访问招聘基础资料" />
+  } else if (selected === "recruitment-candidates") {
+    content = lifecycleAdmin ? <CandidatePanel token={token} canAdmin={moduleWriteAllowed(license, "lifecycle")} /> : <Alert type="warning" title="无权查看候选人" />
+  } else if (selected === "recruitment-applications" || selected === "recruitment-interviews" || selected === "recruitment-offers") {
+    content = lifecycleAdmin ? <ApplicationPanel key={selected} token={token} canAdmin={moduleWriteAllowed(license, "lifecycle")}
+      workspaceStage={selected === "recruitment-interviews" ? "interview" : selected === "recruitment-offers" ? "offer" : undefined} /> : <Alert type="warning" title="无权查看应聘记录" />
+  } else if (selected === "bpms") {
+    // BPMS-SCENARIOS-20261201: engine entry is shared; existing administration permission is not widened.
+    const engine = <BpmsWorkspace token={token} canAdmin={lifecycleAdmin && moduleWriteAllowed(license, "workflow")} />
+    // LIFECYCLE-NAV-20261201: 旧审批的历史模板与待办沿用原管理权限，仅迁移入口。
+    content = lifecycleAdmin && moduleWriteAllowed(license, "lifecycle")
+      ? <Tabs items={[
+        { key: "engine", label: "流程与表单", children: engine },
+        { key: "legacy", label: "历史流程", children: <WorkflowPanel token={token} canAdmin readOnlyTemplates /> },
+      ]} />
+      : engine
+  } else if (lifecycleRoute) {
+    content = !lifecycleAdmin ? <Alert type="warning" title="无权访问员工生命周期管理" />
+      : moduleWriteAllowed(license, "lifecycle")
+        ? <LifecycleWorkspace key={lifecycleRoute.section} token={token} canAdmin section={lifecycleRoute.section} />
+        : null
   } else if (selected === "attendance") {
     content = (
       <AttendanceWorkspace
@@ -353,7 +349,8 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
   } else if (selected === "license") {
     content = <LicenseWorkspace token={token} onLicenseChanged={() => void loadLicense()} />
   } else if (selected === "dashboard") {
-    content = <DashboardWorkspace token={token} onNavigate={navigate} />
+    content = <WorkbenchInbox key={user.id} token={token} onNavigate={navigate} visible={visibleWorkspaces.map(item=>item.key)}
+      canLegacy={lifecycleAdmin && moduleWriteAllowed(license, "lifecycle")} />
   } else {
     content = <PendingWorkspace label={workspaces.find((item) => item.key === selected)?.label ?? "工作区"} />
   }
@@ -372,14 +369,19 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
 
   return (
     <Layout className="business-shell">
-      <Sider width={224} theme="dark" breakpoint="lg" collapsedWidth={0}>
+      <Sider width={210} theme="dark" breakpoint="lg" collapsedWidth={0}
+        collapsed={navCollapsed} onCollapse={setNavCollapsed} onBreakpoint={setNarrow}
+        trigger={<button type="button" className="workspace-nav-toggle" aria-label={navCollapsed ? "展开导航" : "收起导航"}
+          aria-expanded={!navCollapsed}><PanelLeft size={18} aria-hidden="true" /></button>}>
         <div className="business-brand" aria-label="coreHR">
-          <span>C</span>
+          <WorkspaceIcon name="brand" />
           <strong>coreHR</strong>
+          <small>实验版</small>
         </div>
         <Menu
           theme="dark"
           mode="inline"
+          inlineIndent={16}
           openKeys={[...openMenuKeys]}
           onOpenChange={setOpenMenuKeys}
           selectedKeys={[selected]}
@@ -388,6 +390,23 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
             if (isWorkspaceKey(key)) navigate(key)
           }}
         />
+        <div className="workspace-sider-user">
+          {/* UI-ACCOUNT-20261203：账号菜单和提醒在导航底部各保留一个入口，点击头像本身不退出。 */}
+          <Dropdown trigger={["click"]} placement="topLeft" open={accountOpen} onOpenChange={setAccountOpen}
+            menu={{items:[{key:"logout",label:"退出登录",icon:<LogOut size={16} aria-hidden="true" />,disabled:signingOut}],
+              onClick:()=>{setAccountOpen(false); void signOut()}}}>
+            <Button type="text" className="workspace-account-button" aria-label={`账号菜单：${user.display_name || user.username}`}
+              aria-haspopup="menu" aria-expanded={accountOpen} disabled={signingOut}>
+              <span className="workspace-avatar" aria-hidden="true">{Array.from(user.display_name || user.username)[0]}</span>
+              <span className="workspace-account-name"><strong>{user.display_name || user.username}</strong><small>{user.roles.join("、")}</small></span>
+              <ChevronsUpDown size={14} aria-hidden="true" />
+            </Button>
+          </Dropdown>
+          <MessageBell token={token} onOpenTasks={()=>{
+            window.location.hash = "dashboard?view=tasks"
+            if (narrow) setNavCollapsed(true)
+          }} />
+        </div>
       </Sider>
       <Layout>
         <Header className="business-header">
@@ -406,17 +425,7 @@ export function AppShell({ token, user, onSignedOut }: AppShellProps) {
               </>
             )}
           </nav>
-          <Space>
-            {/* Requirement: D-100 — 顶栏消息铃铛展示未读数，承载站内信入口。 */}
-            <MessageBell token={token} />
-            <div className="user-summary">
-              <Typography.Text strong>{user.display_name}</Typography.Text>
-              <Typography.Text type="secondary">{user.roles.join("、")}</Typography.Text>
-            </div>
-            <Button loading={signingOut} onClick={() => void signOut()}>退出</Button>
-            {/* Requirement: D-108 — 授权徽标固定在顶栏最右端，一眼可见。 */}
-            {licenseLoaded && <LicenseBadge state={license} />}
-          </Space>
+          {licenseLoaded && <LicenseBadge state={license} />}
         </Header>
         <Content className="business-content">
           {/* Requirement: D-108 — 内容区水印层：斜向重复、低透明度，且不拦截任何交互。 */}

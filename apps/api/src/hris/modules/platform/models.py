@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -30,6 +31,8 @@ class UserAccount(UuidPrimaryKeyMixin, TimestampMixin, Base):
     password_hash: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
     person_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("persons.id"))
+    demo_phone_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -112,9 +115,10 @@ class NumberSequence(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "number_sequences"
 
     code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
-    current_value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # BPMS-ACTIVATE-20261201: workflow numbering declares a ten-digit space; keep it lossless.
+    current_value: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     width: Mapped[int] = mapped_column(Integer, nullable=False)
-    max_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_value: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class DataDictionary(UuidPrimaryKeyMixin, TimestampMixin, Base):

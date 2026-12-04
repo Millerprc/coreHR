@@ -1,12 +1,13 @@
 # Copyright (c) 2026 coreHR 项目贡献者
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -14,11 +15,24 @@ from sqlalchemy.sql.elements import ColumnElement
 from hris.core.config import get_settings
 from hris.core.errors import ApiError
 from hris.modules.workforce.models import AuditLog, Person, ReportingRelation
+from hris.modules.workforce.person_list_service import summarize_person_page
 
 
 DIRECT_RELATION_TYPE = "direct"
 DOTTED_RELATION_TYPE = "dotted"
 SUPPORTED_RELATION_TYPES = (DIRECT_RELATION_TYPE, DOTTED_RELATION_TYPE)
+RelationStatus = Literal["active", "pending", "ended"]
+RelationStatusFilter = Literal["active", "pending", "ended", "all"]
+
+
+def _status_at(day: date) -> ColumnElement[str]:
+    # REPORTING-STATUS: 生效日含，失效日不含；提前结束的空区间永远不生效。
+    return case(
+        (or_(ReportingRelation.effective_to == ReportingRelation.effective_from,
+             ReportingRelation.effective_to <= day), "ended"),
+        (ReportingRelation.effective_from > day, "pending"),
+        else_="active",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +47,14 @@ class ReportingRelationRecord:
     relation_type: str
     effective_from: date
     effective_to: date | None
+    status: RelationStatus
+    manager_employee_number: str | None = None
+    subordinate_employee_number: str | None = None
+    manager_job_name: str | None = None
+    subordinate_job_name: str | None = None
+    # REPORTING-DEPARTMENT-20261201: department follows the same effective primary assignment.
+    manager_organization_name: str | None = None
+    subordinate_organization_name: str | None = None
 
 
 class ReportingRelationService:
@@ -51,6 +73,10 @@ class ReportingRelationService:
     def business_date(self) -> date:
         return datetime.now(self._timezone).date()
 
+    async def lock_writes(self) -> None:
+        # REPORTING-IMPORT-20261201: serialize import and individual writes before graph checks.
+        await self._session.execute(text('SELECT pg_advisory_xact_lock(20261201, 17)'))
+
     async def create_relation(
         self,
         *,
@@ -60,6 +86,7 @@ class ReportingRelationService:
         effective_from: date,
         effective_to: date | None,
     ) -> ReportingRelationRecord:
+        await self.lock_writes()
         # Requirement: ORG-REPORT-001 — 汇报关系类型只允许实线 direct 与虚线 dotted。
         if relation_type not in SUPPORTED_RELATION_TYPES:
             raise ApiError(
@@ -98,6 +125,7 @@ class ReportingRelationService:
             subordinate_person_id=subordinate_person_id,
             relation_type=relation_type,
             effective_from=effective_from,
+            effective_to=effective_to,
         )
         # Requirement: ORG-REPORT-006 — 同一上级、下级、类型与生效日的组合不得重复。
         await self._ensure_not_duplicated(
@@ -130,9 +158,16 @@ class ReportingRelationService:
         subordinate_person_id: UUID | None,
         page: int,
         page_size: int,
+        include_person_summary: bool = False,
+        status: RelationStatusFilter | None = None,
     ) -> tuple[list[ReportingRelationRecord], int]:
         filters: list[ColumnElement[bool]] = []
-        if effective_at is not None:
+        day = effective_at or self.business_date()
+        status_expr = _status_at(day)
+        if status is not None:
+            if status != "all":
+                filters.append(status_expr == status)
+        elif effective_at is not None:
             # Requirement: ORG-REPORT-007 — effective_at 只返回该日期落在
             # [effective_from, effective_to) 区间内的记录，effective_to 为空表示当前有效。
             filters.append(ReportingRelation.effective_from <= effective_at)
@@ -158,6 +193,7 @@ class ReportingRelationService:
                     ReportingRelation,
                     manager.display_name,
                     subordinate.display_name,
+                    status_expr,
                 )
                 .outerjoin(manager, manager.id == ReportingRelation.manager_person_id)
                 .outerjoin(
@@ -184,12 +220,30 @@ class ReportingRelationService:
                 relation_type=relation.relation_type,
                 effective_from=relation.effective_from,
                 effective_to=relation.effective_to,
+                status=row_status,
             )
-            for relation, manager_name, subordinate_name in rows
+            for relation, manager_name, subordinate_name, row_status in rows
         ]
+        # REPORTING-GRAPH-A-20261201: enrich only the current page, with the same
+        # effective-dated primary-job resolver as personnel lists. Default is deny.
+        if include_person_summary and records:
+            ids = {pid for item in records for pid in (item.manager_person_id, item.subordinate_person_id)}
+            persons = list(await self._session.scalars(select(Person).where(Person.id.in_(ids))))
+            summaries = {item.id: item for item in await summarize_person_page(
+                self._session, persons, day,
+            )}
+            records = [replace(item,
+                manager_employee_number=summaries[item.manager_person_id].employee_number if item.manager_person_id in summaries else None,
+                subordinate_employee_number=summaries[item.subordinate_person_id].employee_number if item.subordinate_person_id in summaries else None,
+                manager_job_name=summaries[item.manager_person_id].primary_job_name if item.manager_person_id in summaries else None,
+                subordinate_job_name=summaries[item.subordinate_person_id].primary_job_name if item.subordinate_person_id in summaries else None,
+                manager_organization_name=summaries[item.manager_person_id].primary_organization_name if item.manager_person_id in summaries else None,
+                subordinate_organization_name=summaries[item.subordinate_person_id].primary_organization_name if item.subordinate_person_id in summaries else None,
+            ) for item in records]
         return records, int(total or 0)
 
     async def end_relation(self, relation_id: UUID) -> ReportingRelationRecord:
+        await self.lock_writes()
         relation = await self._session.get(
             ReportingRelation,
             relation_id,
@@ -238,7 +292,26 @@ class ReportingRelationService:
         subordinate_person_id: UUID,
         relation_type: str,
         effective_from: date,
+        effective_to: date | None,
     ) -> None:
+        # REPORTING-IMPORT-20261201: check every start boundary in the proposed interval,
+        # not only its first day; future edges and unordered import rows must not hide cycles.
+        if effective_to == effective_from:
+            return
+        boundaries = {effective_from}
+        starts = await self._session.scalars(select(ReportingRelation.effective_from).where(
+            ReportingRelation.relation_type == relation_type,
+            ReportingRelation.effective_from > effective_from,
+            *([ReportingRelation.effective_from < effective_to] if effective_to else []),
+        ).distinct())
+        boundaries.update(starts)
+        for boundary in sorted(boundaries):
+            await self._ensure_no_cycle_at(manager_person_id=manager_person_id,
+                subordinate_person_id=subordinate_person_id, relation_type=relation_type,
+                effective_from=boundary)
+
+    async def _ensure_no_cycle_at(self, *, manager_person_id: UUID, subordinate_person_id: UUID,
+                                 relation_type: str, effective_from: date) -> None:
         visited: set[UUID] = {manager_person_id}
         frontier: list[UUID] = [manager_person_id]
         while frontier:
@@ -300,6 +373,7 @@ class ReportingRelationService:
                     ReportingRelation,
                     manager.display_name,
                     subordinate.display_name,
+                    _status_at(self.business_date()),
                 )
                 .outerjoin(manager, manager.id == ReportingRelation.manager_person_id)
                 .outerjoin(
@@ -315,7 +389,7 @@ class ReportingRelationService:
                 code="REPORTING_RELATION_NOT_FOUND",
                 message="汇报关系不存在",
             )
-        relation, manager_name, subordinate_name = row
+        relation, manager_name, subordinate_name, row_status = row
         return ReportingRelationRecord(
             id=relation.id,
             manager_person_id=relation.manager_person_id,
@@ -325,6 +399,7 @@ class ReportingRelationService:
             relation_type=relation.relation_type,
             effective_from=relation.effective_from,
             effective_to=relation.effective_to,
+            status=row_status,
         )
 
     def _audit(

@@ -4,6 +4,8 @@
 import { apiRequest } from "../../client"
 import type {
   ApplicationHireConversion,
+  ApplicationGroup,
+  ApplicationRow,
   Candidate,
   ContractExpiryAlert,
   ContractRecord,
@@ -15,6 +17,8 @@ import type {
   WorkflowTask,
 } from "./types"
 
+
+export type LifecycleSection = "onboarding" | "confirmation" | "movement" | "departure" | "contracts"
 
 export const lifecycleApi = {
   definitions: (token: string) =>
@@ -37,8 +41,9 @@ export const lifecycleApi = {
     apiRequest<Candidate>("/api/v1/lifecycle/candidates", token, { method: "POST", body }),
   updateCandidate: (token: string, candidateId: string, body: unknown) =>
     apiRequest<Candidate>(`/api/v1/lifecycle/candidates/${candidateId}`, token, { method: "PATCH", body }),
-  applications: (token: string) =>
-    apiRequest<LifecyclePage<JobApplication>>("/api/v1/lifecycle/applications?limit=200&offset=0", token),
+  applications: (token: string, stage: ApplicationGroup, page: number, limit: number) =>
+    apiRequest<LifecyclePage<ApplicationRow> & {stage_counts: Record<ApplicationGroup, number>}>(
+      `/api/v1/lifecycle/applications?stage_group=${stage}&limit=${limit}&offset=${(page-1)*limit}`, token),
   createApplication: (token: string, body: unknown) =>
     apiRequest<JobApplication>("/api/v1/lifecycle/applications", token, { method: "POST", body }),
   updateApplication: (token: string, applicationId: string, body: unknown) =>
@@ -65,12 +70,13 @@ export const lifecycleApi = {
       token,
       { method: "POST", body: {} },
     ),
-  hrEvents: (token: string) =>
-    apiRequest<LifecyclePage<HrEvent>>("/api/v1/lifecycle/hr-events?limit=200&offset=0", token),
+  hrEvents: (token: string, section: LifecycleSection, limit: number, offset: number) =>
+    apiRequest<LifecyclePage<HrEvent>>(`/api/v1/lifecycle/hr-events?section=${section}&limit=${limit}&offset=${offset}`, token),
   createHrEvent: (token: string, body: unknown) =>
     apiRequest<HrEvent>("/api/v1/lifecycle/hr-events", token, { method: "POST", body }),
-  processHrEvents: (token: string, asOf: string) =>
-    apiRequest("/api/v1/lifecycle/hr-events/process", token, { method: "POST", body: { as_of: asOf } }),
+  processHrEvents: (token: string, section: LifecycleSection) =>
+    apiRequest<{ processed_ids: string[]; failed: { event_id: string; error: string }[] }>(
+      `/api/v1/lifecycle/hr-events/process?section=${section}`, token, { method: "POST", body: {} }),
   rollbackHrEvent: (token: string, eventId: string, body: unknown) =>
     apiRequest<HrEvent>(`/api/v1/lifecycle/hr-events/${eventId}/rollback`, token, { method: "POST", body }),
 }

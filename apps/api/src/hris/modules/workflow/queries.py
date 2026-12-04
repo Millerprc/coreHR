@@ -27,6 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.contracts.workflow import NodeDwellStat
 from hris.core.errors import ApiError
+from hris.modules.workflow.legacy_access import (
+    bpms_definition_filter, bpms_instance_filter, bpms_task_filter,
+)
 from hris.modules.workflow.models import (
     WorkflowDefinition,
     WorkflowInstance,
@@ -41,14 +44,18 @@ async def list_definitions(
     *,
     limit: int,
     offset: int,
+    legacy_only: bool = False,
 ) -> tuple[list[WorkflowDefinition], int]:
     """流程定义列表（分页 + 总数）。"""
 
-    total = await session.scalar(select(func.count()).select_from(WorkflowDefinition))
+    # BPMS-ACTIVATE-20261201: filter before count/pagination; engine reads remain unrestricted.
+    filters = [~bpms_definition_filter()] if legacy_only else []
+    total = await session.scalar(select(func.count()).select_from(WorkflowDefinition).where(*filters))
     items = list(
         (
             await session.scalars(
                 select(WorkflowDefinition)
+                .where(*filters)
                 .order_by(WorkflowDefinition.code)
                 .limit(limit)
                 .offset(offset)
@@ -89,10 +96,13 @@ async def list_instances(
     status: str | None,
     limit: int,
     offset: int,
+    legacy_only: bool = False,
 ) -> tuple[list[WorkflowInstance], int]:
     """流程实例列表（分页 + 总数）。"""
 
     filters = [WorkflowInstance.status == status] if status else []
+    if legacy_only:
+        filters.append(~bpms_instance_filter())
     total = await session.scalar(
         select(func.count()).select_from(WorkflowInstance).where(*filters)
     )
@@ -142,10 +152,13 @@ async def list_tasks(
     assignee_ref: str | None,
     limit: int,
     offset: int,
+    legacy_only: bool = False,
 ) -> tuple[list[WorkflowTask], int]:
     """审批任务（待办）列表（分页 + 总数）。"""
 
     filters = []
+    if legacy_only:
+        filters.append(~bpms_task_filter())
     if status is not None:
         filters.append(WorkflowTask.status == status)
     if assignee_ref is not None:

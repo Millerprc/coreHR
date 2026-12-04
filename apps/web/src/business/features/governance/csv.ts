@@ -1,6 +1,9 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { normalizeImportHeader } from "../../importHeaders"
+import { normalizeImportValue } from "../../importValues"
+
 export interface CsvImportRow {
   readonly source_record_id: string
   readonly data: Readonly<Record<string, string | number>>
@@ -57,7 +60,7 @@ export function csvToImportRows(
 ): CsvImportRow[] {
   const matrix = parseCsv(content)
   if (matrix.length < 2) throw new Error("CSV至少需要表头和一行数据")
-  const headers = matrix[0].map((value) => value.trim())
+  const headers = matrix[0].map(normalizeImportHeader)
   if (new Set(headers).size !== headers.length) throw new Error("CSV表头不能重复")
   const allowed = new Set(["source_record_id", ...columns])
   const unexpected = headers.filter((header) => !allowed.has(header))
@@ -71,8 +74,14 @@ export function csvToImportRows(
   const result = matrix.slice(1).map((values, rowIndex) => {
     if (values.length > headers.length) throw new Error(`第 ${rowIndex + 2} 行列数超过表头`)
     const record = Object.fromEntries(
-      headers.map((header, index) => [header, (values[index] ?? "").trim()]),
+      headers.map((header, index) => [header, normalizeImportValue(header, values[index] ?? "", rowIndex + 2)]),
     )
+    // IMPORT-VALUES-20261130: the governance endpoint still accepts only legacy
+    // dimensions. Do not silently reinterpret modern CATEGORY as old SEQUENCE.
+    for (const field of ["dimension_type", "parent_dimension_type"]) {
+      if (record[field] && !["LEVEL", "GRADE", "CLASS", "SEQUENCE"].includes(record[field]))
+        throw new Error(`第 ${rowIndex + 2} 行${field === "dimension_type" ? "资料类型" : "上级资料类型"}不属于通用导入支持的旧维度；职务、职位族、职位类（序列）、职位子类请到“职位基础资料”导入`)
+    }
     const sourceId = record.source_record_id
     if (!sourceId) throw new Error(`第 ${rowIndex + 2} 行缺少来源记录ID`)
     if (sourceIds.has(sourceId)) throw new Error(`来源记录ID不能重复：${sourceId}`)

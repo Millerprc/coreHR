@@ -1,0 +1,41 @@
+/* PC-CAREERS 公共画板：通栏背景，所有内文以同一条 1200px 版心对齐。 */
+.careers.pc-careers {
+  --pc-pad: max(24px, calc((100% - 1200px) / 2));
+  max-width: none;
+  font-family: "Noto Sans SC","Microsoft YaHei","PingFang SC",sans-serif;
+}
+.pc-careers .portal-content { padding: 0; }
+.profile-page .pc-page-title h1 { font-size: 28px; line-height: 41px; }
+.profile-page .pc-page-title p { font-size: 14px; line-height: 20px; }
+.pc-careers .careers-header {
+  height: 72px;
+  min-height: 72px;
+  padding-inline: var(--pc-pad);
+  gap: 28px;
+  border: 0;
+  background: white;
+}
+.pc-careers .portal-wordmark { white-space: nowrap; font-size: 11px; line-height: 16px; gap: 10px; color: #62656a; }
+.pc-careers .portal-wordmark>span:not(.brand-stroke) { color: inherit; }
+.pc-careers .portal-wordmark .brand-stroke { width: 18px; height: 3px; background: #ff9200; }
+.pc-careers .pc-nav { gap: 34px; align-self: center; }
+.pc-careers .pc-nav button { padding: 8px 0; border: 0; font-size: 15px; line-height: 22px; font-weight: 500; color: #62656a; }
+.pc-careers .pc-nav button[aria-current=page] { color: #935300; font-weight: 700; }
+.pc-careers .careers-header>.ant-btn-primary { height: 38px; min-width: 68px; padding: 0 20px; border-radius: 19px; background: #ff9200; border: 0; color: #fff; box-shadow: none; }
+.pc-careers .account-menu-trigger { position: relative; height: 38px; width: 68px; border: 0; border-radius: 19px; color: #935300; background: #fff2d9; }
+.account-unread { position: absolute; top: 6px; right: 16px; width: 7px; height: 7px; background: #ff9200; border-radius: 50%; }
+.pc-careers.page-messages .portal-content { padding: 32px var(--pc-pad) 56px; }
+.pc-careers.page-messages .portal-content>h2 { font-size: 28px; margin-bottom: 22px; }
+.pc-careers.page-messages .inbox-list { max-width: none; width: 100%; }
+.pc-careers .pc-footer { display: grid; gap: 24px; align-content: start; justify-content: normal; min-height: 220px; background: #202123; color: #c9cdd2; padding: 40px var(--pc-pad) 32px; }
+.pc-footer-main { display: grid; grid-template-columns: minmax(210px,320px) repeat(3,minmax(0,1fr)); column-gap: clamp(20px,4.45vw,64px); }
+.pc-footer-brand,.pc-footer-links { display: grid; align-content: start; justify-items: start; gap: 10px; font-size: 13px; line-height: 19px; }
+.pc-footer-brand b,.pc-footer-brand strong { color: #ffd48a; }
+.pc-footer-brand p { margin: 0; color: #9aa0a6; }
+.pc-footer .pc-footer-links button,.pc-footer .pc-footer-bottom button { margin: 0; padding: 0; font: inherit; line-height: inherit; color: inherit; text-align: left; }
+.pc-footer button:hover { text-decoration: underline; }
+.pc-footer-bottom { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 12px; line-height: 17px; color: #7a8087; }
+.pc-footer-bottom>:first-child { margin-right: auto; }
+@media (min-width:761px) and (max-width:960px) {
+  .pc-careers .pc-nav { gap: 18px; }
+}

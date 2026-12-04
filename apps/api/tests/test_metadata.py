@@ -19,6 +19,9 @@ def test_phase_one_to_three_tables_are_registered() -> None:
         "job_dimension_versions",
         "job_catalog_versions",
         "recruitment_requests",
+        "bpms_submissions",
+        "ats_portal_messages",
+        "ats_profile_parts",
         "hr_events",
         "workflow_definitions",
         "workflow_instances",
@@ -40,6 +43,15 @@ def test_phase_one_to_three_tables_are_registered() -> None:
     }
 
     assert expected_tables <= set(Base.metadata.tables)
+
+
+def test_recruitment_submission_constraints_match_deployed_names() -> None:
+    from sqlalchemy import UniqueConstraint
+
+    names = {tuple(c.columns.keys()): c.name for c in Base.metadata.tables["recruitment_requests"].constraints
+             if isinstance(c, UniqueConstraint)}
+    assert names[("bpms_submission_id",)] == "uq_ats_request_submission"
+    assert names[("pending_change_submission_id",)] == "uq_ats_pending_change"
 
 
 def test_external_record_links_do_not_store_raw_source_payloads() -> None:

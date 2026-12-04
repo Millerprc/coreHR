@@ -58,6 +58,9 @@ export interface OrganizationTreeNode {
   readonly name: string
   readonly organization_type_code: string
   readonly status: string
+  // ORG-CONTACTS-20261201: 列表人员名称由组织接口按同一查看日期批量解析。
+  readonly leader_names?: readonly string[]
+  readonly hrg_names?: readonly string[]
   readonly children: readonly OrganizationTreeNode[]
 }
 
@@ -151,7 +154,8 @@ export interface PageResponse<T> {
 export interface BpMembership {
   readonly id: string
   readonly person_id: string
-  readonly bp_type: "HRBP" | "EBP" | "TBP" | "FBP"
+  // ORG-HRG-UNIFIED-20261201: 人力伙伴只通过部门HRG维护，不再重复建立BP身份。
+  readonly bp_type: "EBP" | "TBP" | "FBP"
   readonly organization_ids: readonly string[]
   readonly effective_from: string
   readonly effective_to: string | null

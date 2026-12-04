@@ -8,7 +8,7 @@
 > 版本：v0.1
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧 HR 业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066「用户负责业务规则、优先级和最终UAT确认」）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（职务与人员关系）；[组织管理产品需求输入稿](../input-packs/10-organization-management-product-input.md) §5.10 职位与职务体系关系
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（职务与人员关系）；[组织管理产品需求输入稿](../../../input-packs/10-organization-management-product-input.md) §5.10 职位与职务体系关系
 > 依赖功能：无已批准的模块功能需求文档可作为前置依赖（本文件建立前 `docs/requirements/` 目录不存在）；本功能自身包含职务维度子能力，不拆成第二个功能
 > 最后更新：2026-10-24
 
@@ -263,7 +263,7 @@
 - 无权限或未启用模块时：侧栏不渲染该入口（`navigation.ts:45-50`、`AppShell.tsx:184-187`）；工作台的「职位管理」卡片是登录后可见的静态入口，不做权限过滤（`AppShell.tsx:128-131`）；直接进入时整页替换为 `WorkspaceDenied`，标题「职位管理」、提示「无权查看职位管理」、说明「请联系主管理员分配职务体系维护权限。」（`PositionWorkspace.tsx:514-522`；`components/WorkspaceShell.tsx:69-81`）。
 - 宿主页：列表。组织管理分组下的独立宿主页，内部以「职位列表 / 职务维度」两个页签承载同一宿主页上下文（`PositionWorkspace.tsx:558-626`）。
 - 交互载体：`MODAL`。新建职位、新增职位版本、新建职务维度、新增职务维度版本全部使用 Modal（宽 760，`PositionWorkspace.tsx:628-639`）。
-- 选择理由：四个表单均为单任务、字段数不超过 12、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内（通常不超过 6 个简单字段、无页内标签），且不满足 `DRAWER`（保留宿主页预览、需要看到表格对照）或 `NEW_TAB`（超过 20 字段、超过 3 分组、存在页内标签或历史对比）的升级条件。载体为已实现形态，选择理由在此登记以便评审复核。
+- 选择理由：四个表单均为单任务、字段数不超过 12、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内（通常不超过 6 个简单字段、无页内标签），且不满足 `DRAWER`（保留宿主页预览、需要看到表格对照）或 `NEW_TAB`（超过 20 字段、超过 3 分组、存在页内标签或历史对比）的升级条件。载体为已实现形态，选择理由在此登记以便评审复核。
 - 路由或深链接：宿主页为 hash 路由 `#positions`（`navigation.ts:126-132`），刷新后回到同一受权资源；Modal 不占用独立路由，关闭后回到宿主页并保留筛选、分页与页签状态（宿主页组件未被卸载）。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。
 - 画板ID/名称/原型版本：`op8Nx` / 「职位管理 · 组织管理 v1.0」 / `v1.0`（画板 1440×960）。

@@ -2,10 +2,11 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.contracts.workflow import workflow_action_label
@@ -16,8 +17,13 @@ from hris.modules.platform.dependencies import (
     require_permission,
 )
 from hris.modules.platform.models import UserAccount
+from hris.modules.workflow.ats_candidate_view import candidate_views
+from hris.modules.workflow.ats_request_contacts import person_options, request_views
+from hris.modules.workflow.ats_application_view import application_views
 from hris.modules.workflow.catalog import action_catalog, status_catalog
 from hris.modules.workflow.extended_schemas import (
+    ATSRecruitmentRequestWrite,
+    ApplicationGroup,
     ApplicationHireConversionResponse,
     ApplicationHireCreate,
     CandidateCreate,
@@ -66,6 +72,7 @@ from hris.modules.workflow.extended_schemas import (
     WorkflowTransitionResponse,
 )
 from hris.modules.workflow.extended_service import LifecycleService
+from hris.modules.workflow.lifecycle_sections import LifecycleSection
 
 
 router = APIRouter(prefix="/api/v1/lifecycle", tags=["phase-2-lifecycle-admin"])
@@ -89,9 +96,8 @@ def service(db: AsyncSession, user: UserAccount, request: Request) -> LifecycleS
 async def create_candidate(
     payload: CandidateCreate, request: Request, db: DbSession, user: AdminUser
 ) -> CandidateResponse:
-    return CandidateResponse.model_validate(
-        await service(db, user, request).create_candidate(payload)
-    )
+    candidate = await service(db, user, request).create_candidate(payload)
+    return (await candidate_views(db, [candidate]))[0]
 
 
 @router.get("/candidates", response_model=CandidatePage)
@@ -111,7 +117,7 @@ async def list_candidates(
         offset=offset,
     )
     return CandidatePage(
-        items=[CandidateResponse.model_validate(item) for item in items],
+        items=await candidate_views(db, items),
         total=total,
         limit=limit,
         offset=offset,
@@ -125,9 +131,8 @@ async def get_candidate(
     db: DbSession,
     user: AdminUser,
 ) -> CandidateResponse:
-    return CandidateResponse.model_validate(
-        await service(db, user, request).get_candidate(candidate_id)
-    )
+    candidate = await service(db, user, request).get_candidate(candidate_id)
+    return (await candidate_views(db, [candidate]))[0]
 
 
 @router.patch("/candidates/{candidate_id}", response_model=CandidateResponse)
@@ -138,9 +143,8 @@ async def update_candidate(
     db: DbSession,
     user: AdminUser,
 ) -> CandidateResponse:
-    return CandidateResponse.model_validate(
-        await service(db, user, request).update_candidate(candidate_id, payload)
-    )
+    candidate = await service(db, user, request).update_candidate(candidate_id, payload)
+    return (await candidate_views(db, [candidate]))[0]
 
 
 @router.post(
@@ -157,6 +161,50 @@ async def create_recruitment_request(
     return RecruitmentRequestResponse.model_validate(
         await service(db, user, request).create_recruitment_request(payload)
     )
+
+
+@router.post("/ats-recruitment-requests", response_model=RecruitmentRequestResponse, status_code=201)
+async def create_ats_request(payload: ATSRecruitmentRequestWrite, request: Request, db: DbSession, user: AdminUser):
+    row = await service(db, user, request).write_ats_request(payload)
+    return (await request_views(db, [row]))[0]
+
+
+@router.get("/ats-options/{kind}")
+async def ats_options(kind: Literal["organizations", "jobs", "persons"], db: DbSession, user: AdminUser,
+                      effective_at: date | None = None, limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0),
+                      q: str | None = Query(None, max_length=200)):
+    from hris.modules.workflow.ats_requests import request_options
+    if kind == "persons":
+        return await person_options(db, q, limit, offset)
+    today = LifecycleService._business_today()
+    return await request_options(db, kind, max(today, effective_at or today), limit, offset)
+
+
+@router.get("/ats-recruitment-requests/{request_id}/headcount-reference")
+async def ats_headcount_reference(request_id: UUID, request: Request, db: DbSession, user: AdminUser):
+    from hris.modules.workforce.extended_schemas import HeadcountResultResponse
+    from hris.modules.workforce.extended_service import ExtendedWorkforceService
+    row = await service(db, user, request).get_recruitment_request(request_id)
+    today = LifecycleService._business_today()
+    month = row.target_month or today.replace(day=1)
+    workforce = ExtendedWorkforceService(db, actor_id=user.id, trace_id=str(request.state.trace_id))
+    # Only the specific requisition's org/job, not a general workforce reporting endpoint.
+    lines = await workforce.headcount_results(period_month=month, as_of=today,
+                                             organization_id=row.organization_id, job_id=row.job_id)
+    return HeadcountResultResponse(period_month=month, as_of=today, items=lines)
+
+
+@router.put("/ats-recruitment-requests/{request_id}", response_model=RecruitmentRequestResponse)
+async def edit_ats_request(request_id: UUID, payload: ATSRecruitmentRequestWrite, request: Request, db: DbSession, user: AdminUser,
+                           expected_revision: int | None = Query(None, ge=1)):
+    row = await service(db, user, request).write_ats_request(payload, request_id, expected_revision)
+    return (await request_views(db, [row]))[0]
+
+
+@router.post("/ats-recruitment-requests/{request_id}/publish", response_model=RecruitmentRequestResponse)
+async def publish_ats_request(request_id: UUID, request: Request, db: DbSession, user: AdminUser):
+    row = await service(db, user, request).publish_ats_request(request_id)
+    return (await request_views(db, [row]))[0]
 
 
 @router.get("/recruitment-requests", response_model=RecruitmentRequestPage)
@@ -178,7 +226,7 @@ async def list_recruitment_requests(
         offset=offset,
     )
     return RecruitmentRequestPage(
-        items=[RecruitmentRequestResponse.model_validate(item) for item in items],
+        items=await request_views(db, items),
         total=total,
         limit=limit,
         offset=offset,
@@ -192,9 +240,8 @@ async def get_recruitment_request(
     db: DbSession,
     user: AdminUser,
 ) -> RecruitmentRequestResponse:
-    return RecruitmentRequestResponse.model_validate(
-        await service(db, user, request).get_recruitment_request(request_id)
-    )
+    row = await service(db, user, request).get_recruitment_request(request_id)
+    return (await request_views(db, [row]))[0]
 
 
 @router.patch("/recruitment-requests/{request_id}", response_model=RecruitmentRequestResponse)
@@ -210,13 +257,68 @@ async def update_recruitment_request(
     )
 
 
+# HR 只可代交候选人向 HR 提供的材料，不得因能登记应聘而取得私人简历库的读取权。
+class RegisteredApplication(JobApplicationCreate):
+    resume_id: str = Field(min_length=1,max_length=12)
+
+
+@router.get("/candidates/{candidate_id}/received-resumes")
+async def received_resumes(candidate_id: UUID, db: DbSession, user: AdminUser):
+    from hris.modules.workflow.ats_resume_files import manifest
+    return {"items":[{"id":r["id"], "name":r["name"], "updated_at":r["updated_at"]}
+                     for r in await manifest(db,candidate_id) if r.get("source")=="hr"]}
+
+
+@router.post("/candidates/{candidate_id}/received-resumes", status_code=201)
+async def receive_resume(candidate_id: UUID, request: Request, db: DbSession, user: AdminUser,
+                         name: str=Query(min_length=1,max_length=150)):
+    from hris.modules.workflow.ats_resume_files import store_upload
+    from hris.modules.workflow.models import Candidate
+    from hris.modules.workflow.ats_portal import reject
+    from hris.modules.platform.audit_service import record_audit_event
+    candidate = await db.get(Candidate,candidate_id)
+    if candidate is None or candidate.status != "active":
+        reject("候选人不存在或未启用",409)
+    item = await store_upload(request,db,candidate_id,name,source="hr")
+    await record_audit_event(db,actor_id=user.id,trace_id=str(request.state.trace_id),
+                             action="receive_resume",object_type="candidate",object_id=candidate_id,
+                             after_payload={"resume_id":item["id"]})
+    return item
+
+
+@router.delete("/candidates/{candidate_id}/received-resumes/{resume_id}",status_code=204)
+async def remove_received_resume(candidate_id: UUID, resume_id: str, request: Request, db: DbSession, user: AdminUser):
+    from hris.modules.workflow.ats_resume_files import manifest, persist
+    from hris.modules.workflow.ats_portal_models import ProfilePart
+    from hris.modules.workflow.ats_portal import reject
+    from hris.modules.platform.audit_service import record_audit_event
+    items = await manifest(db,candidate_id,write=True)
+    if not any(r["id"]==resume_id and r.get("source")=="hr" for r in items):
+        reject("已接收的简历不存在",404)
+    # 只释放代收区的文件名额，不触碰已经投出的不可变材料。
+    original = await db.get(ProfilePart,(candidate_id,resume_id))
+    if original:
+        await db.delete(original)
+    await persist(db,candidate_id,[r for r in items if r["id"]!=resume_id])
+    await record_audit_event(db,actor_id=user.id,trace_id=str(request.state.trace_id),
+                             action="remove_received_resume",object_type="candidate",object_id=candidate_id,
+                             after_payload={"resume_id":resume_id})
+
+
 @router.post("/applications", response_model=JobApplicationResponse, status_code=201)
 async def create_application(
-    payload: JobApplicationCreate, request: Request, db: DbSession, user: AdminUser
+    payload: RegisteredApplication, request: Request, db: DbSession, user: AdminUser
 ) -> JobApplicationResponse:
-    return JobApplicationResponse.model_validate(
-        await service(db, user, request).create_application(payload)
-    )
+    from hris.modules.workflow.ats_portal import reject
+    from hris.modules.workflow.ats_resume_files import manifest
+    from hris.modules.workflow.ats_submitted_resume import attach_selected
+    if not any(r["id"]==payload.resume_id and r.get("source")=="hr"
+               for r in await manifest(db,payload.candidate_id,write=True)):
+        reject("请选择该候选人已交给 HR 的简历，或上传新版本",422)
+    application = await service(db,user,request).create_application(
+        JobApplicationCreate.model_validate(payload.model_dump(exclude={"resume_id"})))
+    await attach_selected(db,payload.candidate_id,[application],{payload.recruitment_request_id:payload.resume_id})
+    return JobApplicationResponse.model_validate(application)
 
 
 @router.get("/applications", response_model=JobApplicationPage)
@@ -225,21 +327,24 @@ async def list_applications(
     db: DbSession,
     user: AdminUser,
     application_status: str | None = Query(default=None, alias="status", max_length=30),
+    stage_group: ApplicationGroup = "all",
     candidate_id: UUID | None = Query(default=None),
     recruitment_request_id: UUID | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> JobApplicationPage:
-    items, total = await service(db, user, request).list_applications(
+    items, counts = await service(db, user, request).list_applications(
         status=application_status,
+        stage_group=stage_group,
         candidate_id=candidate_id,
         recruitment_request_id=recruitment_request_id,
         limit=limit,
         offset=offset,
     )
     return JobApplicationPage(
-        items=[JobApplicationResponse.model_validate(item) for item in items],
-        total=total,
+        items=await application_views(db, items),
+        stage_counts=counts,
+        total=counts[stage_group],
         limit=limit,
         offset=offset,
     )
@@ -744,6 +849,7 @@ async def list_hr_events(
     event_status: str | None = Query(default=None, alias="status", max_length=30),
     object_type: str | None = Query(default=None, max_length=50),
     object_id: UUID | None = Query(default=None),
+    section: LifecycleSection | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> HrEventPage:
@@ -751,6 +857,7 @@ async def list_hr_events(
         status=event_status,
         object_type=object_type,
         object_id=object_id,
+        section=section,
         limit=limit,
         offset=offset,
     )
@@ -780,8 +887,9 @@ async def process_hr_events(
     request: Request,
     db: DbSession,
     user: AdminUser,
+    section: LifecycleSection | None = None,
 ) -> HrEventProcessResponse:
-    processed, failed = await service(db, user, request).process_due_hr_events(payload.as_of)
+    processed, failed = await service(db, user, request).process_due_hr_events(payload.as_of, section=section)
     return HrEventProcessResponse(processed_ids=processed, failed=failed)
 
 

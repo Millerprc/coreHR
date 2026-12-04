@@ -57,8 +57,8 @@ describe("MessageBell", () => {
         if (path.includes("/api/v1/messaging/stream")) {
           return eventStreamResponse([])
         }
-        if (path.includes("/unread-count")) {
-          return jsonResponse({ unread_count: 2 })
+        if (path.includes("/workbench/inbox?view=tasks&limit=1")) {
+          return jsonResponse({ task_count: 3, unread_count: 2 })
         }
         if (path.includes("/api/v1/messaging/categories")) {
           return jsonResponse([{ code: "approval", label: "审批待办" }])
@@ -72,32 +72,38 @@ describe("MessageBell", () => {
       }),
     )
 
-    render(<MessageBell token="synthetic-token" />)
+    const onOpenTasks = vi.fn()
+    render(<MessageBell token="synthetic-token" onOpenTasks={onOpenTasks} />)
 
     expect(
-      await screen.findByRole("button", { name: "消息通知，未读 2 条" }),
+      await screen.findByRole("button", { name: "待办与消息，待我处理 3 项，未读消息 2 条" }),
     ).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: /消息通知/ }))
+    expect(screen.getByTitle("5")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /待办与消息/ }))
 
     expect(await screen.findByText("有一条审批待办")).toBeInTheDocument()
     expect(screen.getByText("流程 FY2026-0001 等待您处理。")).toBeInTheDocument()
     expect(screen.getByText("审批待办")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", {name:"待我处理（3）"}))
+    expect(onOpenTasks).toHaveBeenCalledOnce()
   })
 
   it("marks a message as read when it is clicked", async () => {
+    let unread = 1
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
       if (path.includes("/api/v1/messaging/stream")) {
         return eventStreamResponse([])
       }
-      if (path.includes("/unread-count")) {
-        return jsonResponse({ unread_count: 1 })
+      if (path.includes("/workbench/inbox")) {
+        return jsonResponse({ task_count: 2, unread_count: unread })
       }
       if (path.includes("/api/v1/messaging/categories")) {
         return jsonResponse([{ code: "approval", label: "审批待办" }])
       }
       if (path.includes("/read")) {
+        unread = 0
         return jsonResponse({ ...message, read_at: "2026-10-24T07:00:00+00:00" })
       }
       return jsonResponse({
@@ -109,10 +115,10 @@ describe("MessageBell", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    render(<MessageBell token="synthetic-token" />)
-    await screen.findByRole("button", { name: "消息通知，未读 1 条" })
+    render(<MessageBell token="synthetic-token" onOpenTasks={vi.fn()} />)
+    await screen.findByRole("button", { name: /待我处理 2 项，未读消息 1 条/ })
 
-    fireEvent.click(screen.getByRole("button", { name: /消息通知/ }))
+    fireEvent.click(screen.getByRole("button", { name: /待办与消息/ }))
     const item = await screen.findByText("有一条审批待办")
 
     fireEvent.click(item)
@@ -127,7 +133,7 @@ describe("MessageBell", () => {
       )
     })
     expect(
-      await screen.findByRole("button", { name: "消息通知" }),
+      await screen.findByRole("button", { name: /待我处理 2 项，未读消息 0 条/ }),
     ).toBeInTheDocument()
   })
 
@@ -139,8 +145,8 @@ describe("MessageBell", () => {
         if (path.includes("/api/v1/messaging/stream")) {
           return eventStreamResponse([])
         }
-        if (path.includes("/unread-count")) {
-          return jsonResponse({ unread_count: 0 })
+        if (path.includes("/workbench/inbox")) {
+          return jsonResponse({ task_count: 0, unread_count: 0 })
         }
         if (path.includes("/api/v1/messaging/categories")) {
           return jsonResponse([])
@@ -154,8 +160,8 @@ describe("MessageBell", () => {
       }),
     )
 
-    render(<MessageBell token="synthetic-token" />)
-    fireEvent.click(screen.getByRole("button", { name: /消息通知/ }))
+    render(<MessageBell token="synthetic-token" onOpenTasks={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: /待办与消息/ }))
 
     expect(
       await screen.findByText("<script>alert(1)</script>"),
@@ -165,6 +171,7 @@ describe("MessageBell", () => {
 
   it("receives pushed messages over the server-sent event stream", async () => {
     let streamCalls = 0
+    let countCalls = 0
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -176,9 +183,9 @@ describe("MessageBell", () => {
             `id: ${message.id}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`,
           ])
         }
-        if (path.includes("/unread-count")) {
-          // 保持未读数请求悬空，验证徽标数字只由实时推送决定。
-          return new Promise<Response>(() => undefined)
+        if (path.includes("/workbench/inbox")) {
+          countCalls++
+          return jsonResponse({task_count: 0, unread_count: countCalls > 1 ? 1 : 0})
         }
         if (path.includes("/api/v1/messaging/categories")) {
           return jsonResponse([])
@@ -187,10 +194,10 @@ describe("MessageBell", () => {
       }),
     )
 
-    render(<MessageBell token="synthetic-token" />)
+    render(<MessageBell token="synthetic-token" onOpenTasks={vi.fn()} />)
 
     expect(
-      await screen.findByRole("button", { name: "消息通知，未读 1 条" }),
+      await screen.findByRole("button", { name: /待我处理 0 项，未读消息 1 条/ }),
     ).toBeInTheDocument()
   })
 })

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
+import { businessDate, businessTimestamp } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -19,10 +21,17 @@ import {
 } from "antd"
 import dayjs from "dayjs"
 import type { Dayjs } from "dayjs"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { apiRequest } from "../../client"
+import type { HistoricalRosterRow } from "./HistoricalRosterWorkspace"
 
 import { workforceApi } from "./api"
+import { EmployeeImport } from "./EmployeeImport"
+import { AssignmentLocations } from "./AssignmentLocations"
+import { PeopleOrganizationView, type OrganizationRosterRow } from "./PeopleOrganizationView"
 import { PersonnelSubrecordsPanel } from "./PersonnelSubrecordsPanel"
+import { PersonAvatar, PersonAvatarUpload } from "./PersonAvatar"
+import { PersonAttachmentPanel } from "./PersonAttachmentPanel"
 import { PersonLabelPanel } from "../people/PersonLabelPanel"
 import { DataTable } from "../../components/DataTable"
 import { EmptyState } from "../../components/EmptyState"
@@ -43,23 +52,31 @@ import {
 // 编辑直接覆盖主档（立即生效），修正登记带生效日期的修正记录（不覆盖主档）。
 // 按 AntD 页面交互规范 §4.3，两层业务容器禁止嵌套，因此编辑态与修正态都由
 // 员工档案 Drawer 自身切换承载，不在 Drawer 之上再开 Modal。
-type Action = "person" | "employment" | "legalEntityRelation" | "assignment" | "agreement" | "legal" | null
+// ORG-LEGAL-20261201: 法人主档维护移至组织管理基础资料，保留人员关联操作。
+type Action = "person" | "employment" | "legalEntityRelation" | "assignment" | "agreement" | null
 type DrawerMode = "view" | "edit" | "correction"
 
 
 interface PeopleWorkspaceProps {
+  readonly canEditPersonalContacts?: boolean
+  readonly canRevealPersonal?: boolean
   readonly token: string
   readonly canAdmin: boolean
+  readonly canViewArchive?: boolean
+  readonly canViewHistory?: boolean
+  readonly initialHistoryMode?: boolean
+  readonly canViewOrganizations?: boolean
 }
 
 
 interface PeopleFilterDraft {
   readonly search: string
   readonly status?: string
+  readonly asOf?: string
+  readonly organizationId?: string
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
 const PEOPLE_PAGE_SIZE = 20
 
 
@@ -85,15 +102,33 @@ const EMPLOYMENT_STATUS_OPTIONS = [
 ]
 
 
-export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
+interface RosterResult { items: HistoricalRosterRow[]; total: number; as_of: string; field_history_note: string }
+type ListPerson = Pick<Person, "id" | "display_name" | "employee_number" | "status" | "primary_organization_name" | "primary_job_name" | "hire_date">
+
+export function PeopleWorkspace(props: PeopleWorkspaceProps) {
+  return <PeopleWorkspaceContent key={`${props.token}:${props.canViewArchive}:${props.initialHistoryMode}`} {...props} />
+}
+
+function PeopleWorkspaceContent({ token, canAdmin: admin, canEditPersonalContacts = false, canRevealPersonal = false, canViewArchive = true, canViewHistory = true, initialHistoryMode = false, canViewOrganizations = false }: PeopleWorkspaceProps) {
+  const canAdminBase = admin && canViewArchive
+  const initialFilters = { search: "", asOf: !canViewArchive || initialHistoryMode ? businessDate() : undefined }
+  const [historical, setHistorical] = useState<RosterResult | null>(null)
+  const [viewMode, setViewMode] = useState("list")
+  const [organizationRefresh, setOrganizationRefresh] = useState(0)
+  const organizationMode = viewMode === "organization" && canViewOrganizations && canViewHistory
+  const [organizationPerson, setOrganizationPerson] = useState<{ row: OrganizationRosterRow; date: string } | null>(null)
+  const [snapshot, setSnapshot] = useState<{ date: string; row?: HistoricalRosterRow; note?: string; loading?: boolean; error?: string } | null>(null)
+  const listSequence = useRef(0)
+  const detailSequence = useRef(0)
   const [people, setPeople] = useState<readonly Person[]>([])
   const [legalEntities, setLegalEntities] = useState<readonly LegalEntity[]>([])
   const [organizations, setOrganizations] = useState<readonly OrganizationOption[]>([])
   const [jobs, setJobs] = useState<readonly { id: string; code: string; name: string }[]>([])
   const [archive, setArchive] = useState<PersonArchive | null>(null)
   // Requirement: D-091 — 筛选为草稿式：改值不立即查询，点「查询」才生效。
-  const [filterDraft, setFilterDraft] = useState<PeopleFilterDraft>({ search: "" })
-  const [filters, setFilters] = useState<PeopleFilterDraft>({ search: "" })
+  const [filterDraft, setFilterDraft] = useState<PeopleFilterDraft>(initialFilters)
+  const [filters, setFilters] = useState<PeopleFilterDraft>(initialFilters)
+  const canAdmin = canAdminBase && !filters.asOf && !organizationMode
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -107,28 +142,53 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
   // 因此监听待修正字段的当前取值。
   const correctionField = Form.useWatch("field_code", correctionForm) as string | undefined
 
-  const load = useCallback(async (query: string) => {
+  // PEOPLE-TIMEPOINT-20261201: 列表与时点详情各自隔离迟到响应；历史只读权限不请求敏感档案。
+  const load = useCallback(async (query: string, asOf?: string, nextPage = 1, status?: string, organizationId?: string) => {
+    const sequence = ++listSequence.current
+    setPeople([])
+    setHistorical(null)
     setLoading(true)
     setError(null)
     try {
+      if (asOf && canViewHistory) {
+        const params = new URLSearchParams({ as_of: asOf, limit: "20", offset: String((nextPage - 1) * 20) })
+        if (query.trim()) params.set("search", query.trim())
+        if (status) params.set("employment_status", status)
+        if (organizationId) params.set("organization_id", organizationId)
+        const result = await apiRequest<RosterResult>(`/api/v1/workforce/people/roster-history?${params}`, token)
+        if (sequence === listSequence.current) setHistorical(result)
+        return
+      }
+      if (!canViewArchive) { setError("请选择时点日期查询"); return }
       const [personPage, legalPage, jobPage, organizationItems] = await Promise.all([
         workforceApi.persons(token, query),
-        workforceApi.legalEntities(token),
-        workforceApi.jobs(token),
-        workforceApi.organizations(token),
+        canAdminBase ? workforceApi.legalEntities(token) : Promise.resolve({ items: [] }),
+        canAdminBase ? workforceApi.jobs(token) : Promise.resolve({ items: [] }),
+        canAdminBase && canViewOrganizations ? workforceApi.organizations(token) : Promise.resolve([]),
       ])
+      if (sequence !== listSequence.current) return
       setPeople(personPage.items)
       setLegalEntities(legalPage.items)
       setJobs(jobPage.items)
       setOrganizations(organizationItems)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "人员中心加载失败")
+      if (sequence === listSequence.current) setError(caught instanceof Error ? caught.message : "人员中心加载失败")
     } finally {
-      setLoading(false)
+      if (sequence === listSequence.current) setLoading(false)
     }
-  }, [token])
+  }, [token, canViewArchive, canViewHistory, canAdminBase, canViewOrganizations])
 
-  useEffect(() => { void load("") }, [load])
+  useEffect(() => { void load("", initialFilters.asOf); return () => { listSequence.current++; detailSequence.current++ } }, [load])
+
+  // PEOPLE-TIMEPOINT-20261201: 保留历史主组织筛选，仅组织查看权限可加载组织树。
+  const isHistoryDraft = Boolean(filterDraft.asOf)
+  useEffect(() => {
+    if (!canViewOrganizations || !isHistoryDraft) return
+    let active = true
+    void workforceApi.organizations(token).then((items) => { if (active) setOrganizations(items) })
+      .catch((caught) => { if (active) setError(caught instanceof Error ? caught.message : "组织筛选加载失败") })
+    return () => { active = false }
+  }, [token, canViewOrganizations, isHistoryDraft])
 
   // 在职状态在后端人员列表里没有对应过滤参数，按已加载结果在前端筛选。
   const visiblePeople = useMemo(
@@ -142,11 +202,32 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
   )
 
   async function openArchive(personId: string): Promise<void> {
+    setOrganizationPerson(null)
+    if (!canViewArchive) { await openSnapshot(personId); return }
+    const sequence = ++detailSequence.current
+    setSnapshot(null)
+    setArchive(null)
     setError(null)
     try {
-      setArchive(await workforceApi.personArchive(token, personId))
+      const result = await workforceApi.personArchive(token, personId)
+      if (sequence === detailSequence.current) setArchive(result)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "人员档案加载失败")
+      if (sequence === detailSequence.current) setError(caught instanceof Error ? caught.message : "人员档案加载失败")
+    }
+  }
+
+  async function openSnapshot(personId: string) {
+    if (!canViewHistory) return
+    if (!filters.asOf) { setError("请先选择时点日期并点击查询"); return }
+    const sequence = ++detailSequence.current
+    const date = filters.asOf
+    setSnapshot({ date, loading: true })
+    const params = new URLSearchParams({ as_of: date, person_id: personId, limit: "1", offset: "0" })
+    try {
+      const result = await apiRequest<RosterResult>(`/api/v1/workforce/people/roster-history?${params}`, token)
+      if (sequence === detailSequence.current) setSnapshot({ date: result.as_of, row: result.items[0], note: result.field_history_note })
+    } catch (caught) {
+      if (sequence === detailSequence.current) setSnapshot({ date, error: caught instanceof Error ? caught.message : "时点信息加载失败" })
     }
   }
 
@@ -154,15 +235,20 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
   function applyFilters(): void {
     setPage(1)
     setFilters(filterDraft)
-    void load(filterDraft.search)
+    detailSequence.current++; setArchive(null); setSnapshot(null); setOrganizationPerson(null); setDrawerMode("view")
+    if (organizationMode) { setError(null); setOrganizationRefresh((value) => value + 1) }
+    else void load(filterDraft.search, filterDraft.asOf, 1, filterDraft.status, canViewOrganizations ? filterDraft.organizationId : undefined)
   }
 
   // Requirement: D-091 — 「重置」清空全部筛选条件。
   function resetFilters(): void {
-    setFilterDraft({ search: "" })
-    setFilters({ search: "" })
+    const next = { search: "", asOf: !canViewArchive ? businessDate() : undefined }
+    setFilterDraft(next)
+    setFilters(next)
     setPage(1)
-    void load("")
+    detailSequence.current++; setArchive(null); setSnapshot(null); setOrganizationPerson(null); setDrawerMode("view")
+    if (organizationMode) { setError(null); setOrganizationRefresh((value) => value + 1) }
+    else void load("", next.asOf)
   }
 
   function openAction(nextAction: Exclude<Action, null>): void {
@@ -192,7 +278,7 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
   useEffect(() => {
     if (drawerMode !== "correction" || !archive) return
     correctionForm.resetFields()
-    correctionForm.setFieldsValue({ effective_from: dayjs(today) })
+    correctionForm.setFieldsValue({ effective_from: dayjs(businessDate()) })
   }, [drawerMode, archive, correctionForm])
 
   function closeDrawerMode(): void {
@@ -218,6 +304,8 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
       } else if (action === "employment" && archive) {
         await workforceApi.createEmployment(token, { ...values, person_id: archive.person.id })
         await openArchive(archive.person.id)
+        // PEOPLE-LIST-20261201: 雇佣或任职更新后同步列表的汇总字段。
+        await load(filters.search)
       } else if (action === "legalEntityRelation" && archive) {
         const { employment_id, ...command } = values
         await workforceApi.createLegalEntityRelationVersion(token, String(employment_id), command)
@@ -225,12 +313,10 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
       } else if (action === "assignment" && archive) {
         await workforceApi.createAssignment(token, values)
         await openArchive(archive.person.id)
+        await load(filters.search)
       } else if (action === "agreement" && archive) {
         await workforceApi.createAgreement(token, { ...values, person_id: archive.person.id })
         await openArchive(archive.person.id)
-      } else if (action === "legal") {
-        await workforceApi.createLegalEntity(token, values)
-        await load(filters.search)
       }
       setAction(null)
       form.resetFields()
@@ -326,7 +412,6 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
     employment: "建立劳动关系",
     assignment: "新增组织职务关系",
     agreement: "登记协议关系",
-    legal: "新建法人主体",
   }
 
   return (
@@ -334,12 +419,18 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
       titleId="people-title"
       title="人员中心"
       subtitle="自然人、雇佣经历、主组织职务和协议关系分层保存。"
-      actions={canAdmin ? (
-        <Space wrap><Button onClick={() => openAction("legal")}>新建法人</Button><Button type="primary" onClick={() => openAction("person")}>新建人员</Button></Space>
+      actions={canAdmin && !filters.asOf ? (
+        // EMP-IMPORT-20261130: employee initialization belongs to the personnel workspace.
+        <Space wrap size={8}><EmployeeImport token={token} onDone={() => { setPage(1); void load(filters.search) }} /><Button type="primary" onClick={() => openAction("person")}>新建人员</Button></Space>
       ) : null}
       error={error}
       onErrorClose={() => setError(null)}
     >
+      {/* PEOPLE-ORG-VIEW-20261201: 组织视图只读且要求组织与人员查看权限。 */}
+      {canViewOrganizations && canViewHistory && <Tabs activeKey={viewMode} onChange={(mode) => {
+        setViewMode(mode); setError(null)
+        if (mode === "list") void load(filters.search, filters.asOf, page, filters.status, filters.organizationId)
+      }} items={[{ key: "list", label: "列表" }, { key: "organization", label: "组织架构" }]} />}
       <FilterBar
         layout="flat"
         ariaLabel="人员筛选"
@@ -350,6 +441,8 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
           </>
         )}
       >
+        {canViewHistory && <FilterField label="时点日期"><Input type="date" aria-label="时点日期" value={filterDraft.asOf ?? ""} onChange={(event) => setFilterDraft((previous) => ({ ...previous, asOf: event.target.value || undefined, status: undefined, organizationId: undefined }))} /></FilterField>}
+        {!organizationMode && filterDraft.asOf && canViewOrganizations && <FilterField label="主组织"><Select aria-label="主组织" allowClear placeholder="全部组织" value={filterDraft.organizationId} options={organizationOptions} onChange={(value: string | undefined) => setFilterDraft((previous) => ({ ...previous, organizationId: value }))} /></FilterField>}
         <FilterField label="姓名或工号">
           <Input.Search
             allowClear
@@ -359,29 +452,32 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             onChange={(event) => setFilterDraft((previous) => ({ ...previous, search: event.target.value }))}
           />
         </FilterField>
-        <FilterField label="在职状态">
+        {!organizationMode && <FilterField label="在职状态">
           <Select
             aria-label="在职状态"
             allowClear
             placeholder="全部状态"
             value={filterDraft.status}
-            options={EMPLOYMENT_STATUS_OPTIONS}
+            options={filterDraft.asOf ? [{ value: "active", label: "在职" }, { value: "pending_start", label: "待入职" }] : EMPLOYMENT_STATUS_OPTIONS}
             onChange={(value: string | undefined) => setFilterDraft((previous) => ({ ...previous, status: value }))}
           />
-        </FilterField>
+        </FilterField>}
       </FilterBar>
-      {/* Requirement: D-093 / ORG-PROT-001 — 人员列表按画板的七列呈现：
-          主组织、职位、入职日期属于人员档案数据（组织职务与劳动关系），
-          人员列表接口当前不返回，这三列显示为空占位，档案数据在员工档案 Drawer 中可见。 */}
-      <DataTable<Person>
+      {filters.asOf && <Alert type="info" showIcon title={`时点名册 · ${filters.asOf}（只读）`} description={historical?.field_history_note ?? "时点人员字段按登记值及生效修正回看，不等于完整档案快照。"} />}
+      {/* PEOPLE-LIST-20261201: 三项任职信息直接使用列表接口汇总结果，无逐人详情请求。 */}
+      {organizationMode ? <PeopleOrganizationView key={organizationRefresh} token={token} asOf={filters.asOf} search={filters.search} onOpenPerson={(row, date) => {
+        if (canViewArchive) { void openArchive(row.person_id); return }
+        // 兼岗可没有主职雇佣，直接展示已授权任职行，不以旧主职名册替代。
+        detailSequence.current++; setSnapshot(null); setArchive(null); setDrawerMode("view"); setOrganizationPerson({ row, date })
+      }} /> : <DataTable<ListPerson>
         rowKey="id"
         loading={loading}
-        dataSource={[...pagedPeople]}
+        dataSource={filters.asOf ? (historical?.items ?? []).map((row) => ({ id: row.person_id, display_name: row.display_name ?? row.legal_name ?? "—", employee_number: row.employee_number, status: row.employment_status ?? "", primary_organization_name: row.organization_name, primary_job_name: row.job_name, hire_date: row.hire_date })) : [...pagedPeople]}
         columns={[
           { title: "姓名", dataIndex: "display_name", width: 160 },
           { title: "工号", dataIndex: "employee_number", width: 140, render: (value) => value || "待分配" },
-          { title: "主组织", key: "organization", width: 160, render: () => "—" },
-          { title: "职位", key: "job", width: 180, render: () => "—" },
+          { title: "主组织", dataIndex: "primary_organization_name", width: 160, render: (value) => value || "—" },
+          { title: "职位", dataIndex: "primary_job_name", width: 180, render: (value) => value || "—" },
           {
             title: "在职状态",
             dataIndex: "status",
@@ -389,89 +485,129 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             render: (value: string) => (
               value === "active"
                 ? <Tag color="success" variant="outlined">在职</Tag>
-                : <Tag variant="outlined">停用</Tag>
+                : <Tag variant="outlined">{filters.asOf ? value === "pending_start" ? "待入职" : "—" : "停用"}</Tag>
             ),
           },
-          { title: "入职日期", key: "hire_date", width: 140, render: () => "—" },
+          { title: "入职日期", dataIndex: "hire_date", width: 140, render: (value) => value || "—" },
           {
             title: "操作",
             key: "action",
             width: 120,
             render: (_value, row) => (
-              <Button type="link" onClick={(event) => { event.stopPropagation(); void openArchive(row.id) }}>
+              <Button type="link" size="small" onClick={(event) => { event.stopPropagation(); void openArchive(row.id) }}>
                 查看档案
               </Button>
             ),
           },
         ]}
-        emptyText="暂无人员档案"
+        emptyText={filters.asOf ? "该时点没有在册员工" : "暂无人员档案"}
         pagination={{
           current: page,
           pageSize: PEOPLE_PAGE_SIZE,
-          total: visiblePeople.length,
+          total: filters.asOf ? historical?.total ?? 0 : visiblePeople.length,
           showSizeChanger: false,
           showTotalLabel: "名员工",
-          onChange: (nextPage) => setPage(nextPage),
+          onChange: (nextPage) => { setPage(nextPage); if (filters.asOf) void load(filters.search, filters.asOf, nextPage, filters.status, canViewOrganizations ? filters.organizationId : undefined) },
         }}
         onRow={(row) => ({ onClick: () => void openArchive(row.id) })}
-      />
+      />}
 
       <Drawer
-        size="large"
+        // PEOPLE-RESUME-20261201: 员工档案统一使用视口宽度的3/4，随窗口尺寸变化。
+        size="75vw"
         title={(
           <div className="drawer-heading">
             <div className="drawer-heading-title">
-              {archive ? `${archive.person.display_name} · ${archive.person.employee_number ?? "待分配"}` : "人员档案"}
+              {(organizationPerson?.row.person_id || snapshot?.row?.person_id || archive?.person.id) && <PersonAvatar token={token} personId={(organizationPerson?.row.person_id || snapshot?.row?.person_id || archive?.person.id)!} name={organizationPerson?.row.display_name || snapshot?.row?.display_name || archive?.person.display_name} size={40} historical={Boolean(snapshot || filters.asOf || organizationPerson)} />}
+              {organizationPerson ? `${organizationPerson.row.display_name ?? "未命名人员"}${organizationPerson.row.relation_type === "concurrent" ? "（兼）" : ""} · ${organizationPerson.row.employee_number ?? "待分配"}` : snapshot ? snapshot.row ? `${snapshot.row.display_name ?? "未命名人员"} · ${snapshot.row.employee_number ?? "待分配"}` : "人员时点信息" : archive ? `${archive.person.display_name} · ${archive.person.employee_number ?? "待分配"}` : "人员档案"}
             </div>
             <div className="drawer-heading-subtitle">
+              {(snapshot || filters.asOf || organizationPerson) && <span>当前头像（非历史照片） · </span>}
               {drawerMode === "edit"
                 ? "员工档案 · 编辑基础信息"
                 : drawerMode === "correction"
                   ? "员工档案 · 修正基础信息"
-                  : "员工档案 · 人员中心"}
+                  : organizationPerson ? `员工档案 · 任职时点 ${organizationPerson.date}（只读）` : snapshot ? `员工档案 · 时点信息 ${snapshot.date}（只读）` : filters.asOf ? "员工档案 · 当前档案（非时点）" : "员工档案 · 人员中心"}
             </div>
           </div>
         )}
-        open={Boolean(archive)}
-        onClose={() => { setArchive(null); closeDrawerMode() }}
+        open={Boolean(archive || snapshot || organizationPerson)}
+        onClose={() => { detailSequence.current++; setSnapshot(null); setArchive(null); setOrganizationPerson(null); closeDrawerMode() }}
         // Requirement: D-095 — 抽屉头提供两个语义不同的入口：编辑（主路径，立即生效）
         // 与修正（版本化写操作，需要生效日期）。
-        extra={archive && canAdmin && drawerMode === "view" ? (
-          <Space>
-            <Button type="primary" onClick={() => setDrawerMode("edit")}>编辑</Button>
-            <Button onClick={() => setDrawerMode("correction")}>修正</Button>
+        extra={drawerMode === "view" && (archive || snapshot) ? (
+          <Space wrap size={8}>
+            {archive && !snapshot && !filters.asOf && canAdmin && <PersonAvatarUpload token={token} personId={archive.person.id} canUpload />}
+            {snapshot && archive && <Button onClick={() => { detailSequence.current++; setSnapshot(null) }}>返回当前档案</Button>}
+            {!snapshot && archive && canViewHistory && <Button disabled={!filters.asOf} title={!filters.asOf ? "请先选择时点日期并点击查询" : undefined} onClick={() => void openSnapshot(archive.person.id)}>查看时点信息</Button>}
+            {!snapshot && !filters.asOf && canAdmin && <><Button onClick={() => setDrawerMode("correction")}>修正</Button><Button type="primary" onClick={() => setDrawerMode("edit")}>编辑</Button></>}
           </Space>
         ) : null}
         // 编辑态与修正态的操作条放在抽屉底部，取消后回到预览态。
         footer={drawerMode === "edit" ? (
-          <Space className="drawer-footer">
+          <Space wrap size={8} className="drawer-footer">
             <Button onClick={closeDrawerMode}>取消</Button>
             <Button type="primary" loading={saving} onClick={() => editForm.submit()}>保存</Button>
           </Space>
         ) : drawerMode === "correction" ? (
-          <Space className="drawer-footer">
+          <Space wrap size={8} className="drawer-footer">
             <Button onClick={closeDrawerMode}>取消</Button>
             <Button type="primary" loading={saving} onClick={() => correctionForm.submit()}>提交修正</Button>
           </Space>
         ) : null}
       >
-        {archive && drawerMode === "view" && (
+        {organizationPerson && <Space orientation="vertical" style={{ width: "100%" }}>
+          <Alert type="info" title={`任职时点信息 · ${organizationPerson.date}（只读）`} description="仅展示该组织任职的基本信息，不代表完整人员档案。" />
+          <Descriptions bordered column={1} items={[
+            { key: "name", label: "姓名", children: `${organizationPerson.row.display_name ?? "未命名人员"}${organizationPerson.row.relation_type === "concurrent" ? "（兼）" : ""}` },
+            { key: "number", label: "工号", children: organizationPerson.row.employee_number ?? "—" },
+            { key: "org", label: "任职组织", children: organizationPerson.row.organization_name },
+            { key: "job", label: "职位", children: organizationPerson.row.job_name ?? "—" },
+            { key: "type", label: "任职类型", children: organizationPerson.row.relation_type === "concurrent" ? "兼岗" : "主职" },
+            { key: "start", label: "任职生效日期", children: organizationPerson.row.effective_from },
+            { key: "end", label: "任职结束日期", children: organizationPerson.row.effective_to ?? "长期" },
+          ]} />
+        </Space>}
+        {snapshot && <Space orientation="vertical" style={{ width: "100%" }}>
+          {snapshot.loading ? <Alert type="info" title="正在加载时点信息" /> : snapshot.error ? <Alert type="error" title={snapshot.error} /> : snapshot.row ? <Descriptions bordered column={1} size="small" items={[
+            { key: "date", label: "查看时点", children: snapshot.date },
+            { key: "name", label: "姓名（时点）", children: snapshot.row.display_name ?? "—" },
+            { key: "number", label: "工号", children: snapshot.row.employee_number ?? "—" },
+            { key: "org", label: "主组织（时点）", children: snapshot.row.organization_name ?? "—" },
+            { key: "job", label: "职位（时点）", children: snapshot.row.job_name ?? "—" },
+            { key: "work-location", label: "主职工作地（时点）", children: snapshot.row.work_location_name ?? "—" },
+            { key: "status", label: "在职状态（时点）", children: snapshot.row.employment_status === "active" ? "在职" : snapshot.row.employment_status === "pending_start" ? "待入职" : "—" },
+            { key: "hire", label: "入职日期（时点）", children: snapshot.row.hire_date ?? "—" },
+            { key: "fields", label: "修正过的字段", children: snapshot.row.corrected_fields.map(personFieldLabel).join("、") || "无（该时点字段值等于当前登记值）" },
+          ]} /> : <Alert type="info" title={`${snapshot.date} 该人员不在册`} />}
+          <Alert type="info" title={snapshot.note ?? "时点人员字段按登记值及生效修正回看，未修正字段沿用当前登记值，并非完整档案快照。"} />
+        </Space>}
+        {archive && !snapshot && drawerMode === "view" && (
           <Tabs items={[
             {
               key: "basic",
               label: "基础信息",
-              children: <Descriptions bordered size="small" column={2}>
+              destroyOnHidden: true,
+              children: <><Descriptions bordered size="small" column={2}>
                 <Descriptions.Item label="法定姓名">{archive.person.legal_name}</Descriptions.Item>
                 <Descriptions.Item label="姓名">{archive.person.display_name}</Descriptions.Item>
                 <Descriptions.Item label="曾用名">{archive.person.former_name || "—"}</Descriptions.Item>
                 <Descriptions.Item label="性别">{archive.person.gender_code || "—"}</Descriptions.Item>
                 <Descriptions.Item label="出生日期">{archive.person.birth_date || "—"}</Descriptions.Item>
+                {/* EMP-IMPORT-20261130: imported optional information must remain visible for review. */}
+                <Descriptions.Item label="参加工作时间">{archive.person.first_work_date || "—"}</Descriptions.Item>
+                <Descriptions.Item label="昵称">{archive.person.nickname || "—"}</Descriptions.Item>
+                <Descriptions.Item label="描述">{archive.person.notes || "—"}</Descriptions.Item>
                 <Descriptions.Item label="国籍">{archive.person.nationality_code || "—"}</Descriptions.Item>
                 <Descriptions.Item label="国家/地区">{archive.person.country_code || "—"}</Descriptions.Item>
                 <Descriptions.Item label="民族代码">{archive.person.ethnicity_code || "—"}</Descriptions.Item>
                 <Descriptions.Item label="婚姻状况代码">{archive.person.marital_status_code || "—"}</Descriptions.Item>
                 <Descriptions.Item label="政治面貌代码">{archive.person.political_status_code || "—"}</Descriptions.Item>
-              </Descriptions>,
+              </Descriptions>
+              {canViewArchive && <PersonnelSubrecordsPanel token={token} personId={archive.person.id}
+                section="sensitive" asOf={filters.asOf} canAdmin={canAdmin && !filters.asOf}
+                canEditPersonalContacts={canEditPersonalContacts && !organizationMode && !filters.asOf} autoReveal={canRevealPersonal}/>}
+              </>,
             },
             {
               // Requirement: D-095 — 修正记录是只读的历史清单，
@@ -484,16 +620,39 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
                   { title: "修正后值", dataIndex: "new_value", render: (value: string | null) => value || "（清空）" },
                   { title: "生效日期", dataIndex: "effective_from" },
                   { title: "原因", dataIndex: "change_reason", render: (value: string | null) => value || "—" },
-                  { title: "记录时间", dataIndex: "created_at", render: (value: string) => new Date(value).toLocaleString("zh-CN") },
+                  { title: "记录时间", dataIndex: "created_at", render: (value: string) => businessTimestamp(value) },
                 ]} />
               ) : <EmptyState description="暂无修正记录" />,
             },
             {
-              key: "personnel-subrecords",
-              label: "敏感与经历档案",
-              children: <PersonnelSubrecordsPanel token={token} personId={archive.person.id} canAdmin={canAdmin} />,
+              // PEOPLE-RESUME-20261201: 经历按截图分组提升为一级页签，原数据和敏感权限保留。
+              key: "work-experiences",
+              label: "工作经历",
+              children: <PersonnelSubrecordsPanel token={token} personId={archive.person.id} canAdmin={canAdmin && !filters.asOf} section="work" />,
             },
-            ...(canAdmin
+            {
+              key: "project-experiences",
+              label: "项目经历",
+              children: <PersonnelSubrecordsPanel token={token} personId={archive.person.id} canAdmin={canAdmin && !filters.asOf} section="project" />,
+            },
+            {
+              key: "education-records",
+              label: "教育情况",
+              children: <PersonnelSubrecordsPanel token={token} personId={archive.person.id} canAdmin={canAdmin && !filters.asOf} section="education" />,
+            },
+            {
+              // PEOPLE-FAMILY-20261201: 家庭成员独立维护，紧急联系人仅为本记录标记。
+              key: "family-members",
+              label: "家庭成员",
+              destroyOnHidden: true,
+              children: <PersonnelSubrecordsPanel token={token} personId={archive.person.id} canAdmin={canAdmin && !filters.asOf} section="family" />,
+            },
+            {
+              key: "attachments",
+              label: "其他",
+              children: <PersonAttachmentPanel token={token} personId={archive.person.id} canAdmin={canAdmin && !filters.asOf} />,
+            },
+            ...(canAdmin && !filters.asOf
               ? [{
                 // Requirement: HR-LABEL-016 — 员工标签的读写在后端都要求 WORKFORCE_ADMIN，
                 // 因此该 Tab 只对具备该权限的用户展示，避免给出必然 403 的入口。
@@ -505,7 +664,7 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             {
               key: "employment",
               label: `劳动关系 ${archive.employments.length}`,
-              children: <><Space className="tab-actions">{canAdmin && <Button type="primary" onClick={() => openAction("employment")}>建立劳动关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.employments]} columns={[
+              children: <><Space wrap size={8} className="tab-actions">{canAdmin && <Button type="primary" onClick={() => openAction("employment")}>建立劳动关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.employments]} columns={[
                 { title: "人员类型", dataIndex: "employee_type_code" },
                 { title: "状态", dataIndex: "status", render: (value) => <Tag>{value}</Tag> },
                 { title: "计划入职", dataIndex: "planned_start_date" },
@@ -516,7 +675,7 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             {
               key: "legal-entity-history",
               label: `四类主体版本 ${archive.legal_entity_relations.length}`,
-              children: <><Space className="tab-actions">{canAdmin && <Button type="primary" disabled={!archive.employments.length} onClick={() => openAction("legalEntityRelation")}>新增主体版本</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.legal_entity_relations]} columns={[
+              children: <><Space wrap size={8} className="tab-actions">{canAdmin && <Button type="primary" disabled={!archive.employments.length} onClick={() => openAction("legalEntityRelation")}>新增主体版本</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.legal_entity_relations]} columns={[
                 { title: "关系类型", dataIndex: "relation_kind" },
                 { title: "法人主体", dataIndex: "legal_entity_id", render: (value) => legalEntities.find((item) => item.id === value)?.name ?? value },
                 { title: "生效日期", dataIndex: "effective_from" },
@@ -528,18 +687,24 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             {
               key: "assignments",
               label: `组织职务 ${archive.assignments.length}`,
-              children: <><Space className="tab-actions">{canAdmin && <Button type="primary" disabled={!archive.employments.length} onClick={() => openAction("assignment")}>新增关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.assignments]} columns={[
+              children: <><Space wrap size={8} className="tab-actions">{canAdmin && <Button type="primary" disabled={!archive.employments.length} onClick={() => openAction("assignment")}>新增关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.assignments]} columns={[
                 { title: "关系类型", dataIndex: "relation_type" },
                 { title: "组织", dataIndex: "organization_id", render: (value) => organizations.find((item) => item.id === value)?.name ?? value },
                 { title: "职务", dataIndex: "job_id", render: (value) => jobs.find((item) => item.id === value)?.name ?? value ?? "—" },
+                { title: "职级", dataIndex: "level_code", render: (value: string | null) => value || "—" },
+                { title: "职等", dataIndex: "grade_code", render: (value: string | null) => value || "—" },
                 { title: "生效日期", dataIndex: "effective_from" },
                 { title: "失效日期", dataIndex: "effective_to", render: (value) => value || "—" },
               ]} /></>,
             },
             {
+              key: "work-locations", label: "任职工作地",
+              children: <AssignmentLocations key={archive.person.id} token={token} person={archive.person.id} editable={canAdmin}/>,
+            },
+            {
               key: "agreements",
               label: `协议关系 ${archive.agreements.length}`,
-              children: <><Space className="tab-actions">{canAdmin && <Button type="primary" onClick={() => openAction("agreement")}>登记协议关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.agreements]} columns={[
+              children: <><Space wrap size={8} className="tab-actions">{canAdmin && <Button type="primary" onClick={() => openAction("agreement")}>登记协议关系</Button>}</Space><Table rowKey="id" pagination={false} dataSource={[...archive.agreements]} columns={[
                 { title: "协议类型", dataIndex: "agreement_type_code" },
                 { title: "法人主体", dataIndex: "legal_entity_id", render: (value) => legalEntities.find((item) => item.id === value)?.name ?? value ?? "—" },
                 { title: "合作方", dataIndex: "counterparty_name", render: (value) => value || "—" },
@@ -636,7 +801,7 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
           </>}
           {action === "employment" && <>
             <Form.Item label="人员类型" name="employee_type_code" rules={[{ required: true }]}><Input placeholder="例如 REGULAR、CAMPUS" /></Form.Item>
-            <Form.Item label="计划入职日期" name="planned_start_date" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+            <Form.Item label="计划入职日期" name="planned_start_date" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
             <Form.Item label="劳动合同主体" name="contract_legal_entity_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={legalOptions} /></Form.Item>
             <Form.Item label="发薪主体（留空则同合同主体）" name="payroll_legal_entity_id"><Select allowClear showSearch optionFilterProp="label" options={legalOptions} /></Form.Item>
             <Form.Item label="社保主体（留空则同合同主体）" name="social_insurance_legal_entity_id"><Select allowClear showSearch optionFilterProp="label" options={legalOptions} /></Form.Item>
@@ -648,7 +813,7 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
               { value: "contract", label: "劳动合同主体" }, { value: "payroll", label: "发薪主体" }, { value: "social_insurance", label: "社保主体" }, { value: "tax", label: "个税主体" },
             ]} /></Form.Item>
             <Form.Item label="法人主体" name="legal_entity_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={legalOptions} /></Form.Item>
-            <Form.Item label="生效日期" name="effective_from" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+            <Form.Item label="生效日期" name="effective_from" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
           </>}
           {action === "assignment" && <>
             <Form.Item label="劳动关系" name="employment_id" rules={[{ required: true }]}><Select options={archive?.employments.map((item) => ({ label: `${item.employee_type_code} · ${item.planned_start_date}`, value: item.id }))} /></Form.Item>
@@ -657,23 +822,15 @@ export function PeopleWorkspace({ token, canAdmin }: PeopleWorkspaceProps) {
             ]} /></Form.Item>
             <Form.Item label="组织" name="organization_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={organizationOptions} /></Form.Item>
             <Form.Item label="职务" name="job_id"><Select allowClear showSearch optionFilterProp="label" options={jobOptions} /></Form.Item>
-            <Form.Item label="生效日期" name="effective_from" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+            <Form.Item label="生效日期" name="effective_from" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
             <Form.Item label="失效日期" name="effective_to"><Input type="date" /></Form.Item>
           </>}
           {action === "agreement" && <>
             <Form.Item label="协议关系类型" name="agreement_type_code" rules={[{ required: true }]}><Input placeholder="例如 COOPERATION、DISPATCH" /></Form.Item>
             <Form.Item label="关联法人" name="legal_entity_id"><Select allowClear showSearch optionFilterProp="label" options={legalOptions} /></Form.Item>
             <Form.Item label="合作方名称" name="counterparty_name"><Input /></Form.Item>
-            <Form.Item label="生效日期" name="effective_from" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+            <Form.Item label="生效日期" name="effective_from" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
             <Form.Item label="失效日期" name="effective_to"><Input type="date" /></Form.Item>
-          </>}
-          {action === "legal" && <>
-            <Form.Item label="法人编码" name="code" rules={[{ required: true }]}><Input /></Form.Item>
-            <Form.Item label="法人名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
-            <Form.Item label="注册名称" name="registered_name"><Input /></Form.Item>
-            <Form.Item label="国家/地区代码" name="country_code" initialValue="CN" rules={[{ required: true }]}><Input maxLength={3} /></Form.Item>
-            <Form.Item label="注册号" name="registration_number"><Input /></Form.Item>
-            <Form.Item label="生效日期" name="effective_from" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
           </>}
           {action && <Form.Item label="变更原因" name="change_reason" rules={[{ required: true }]}><Input.TextArea rows={2} /></Form.Item>}
         </Form>

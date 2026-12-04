@@ -11,9 +11,13 @@ router = APIRouter(prefix="/api/v1/organization-excel", tags=["organization-impo
 
 
 @router.get("/template")
-async def download_template(user: OrganizationAdmin) -> Response:
-    return Response(await run_in_threadpool(template_bytes), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": 'attachment; filename="organization-template.xlsx"'})
+async def download_template(request: Request, db: DbSession, user: OrganizationAdmin) -> Response:
+    # EXCEL-OPTIONS-20261201: download current enabled reference data, never cache across users.
+    org_service = service(db, user, request)
+    types = {item.code: item.name for item in await org_service.list_types(active_only=True)}
+    parents = await org_service.template_organization_options()
+    return Response(await run_in_threadpool(template_bytes, types, parents), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="organization-template.xlsx"', "Cache-Control": "no-store"})
 
 
 @router.post("/import")

@@ -1,3 +1,4 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
@@ -13,6 +14,7 @@ interface Account {
   readonly display_name: string
   readonly status: "active" | "inactive"
   readonly person_id: string | null
+  readonly employee_number?: string | null
   readonly roles: readonly string[]
 }
 
@@ -59,6 +61,9 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
   const [statusTarget, setStatusTarget] = useState<Account | null>(null)
   const [form] = Form.useForm()
   const [statusForm] = Form.useForm()
+  const employeeNumber = Form.useWatch("employee_number", form)
+  const linkedWithoutNumber = editor?.kind === "edit" && !!editor.account.person_id && !editor.account.employee_number
+  const usesEmployeeName = Boolean(employeeNumber || linkedWithoutNumber)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -94,6 +99,7 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
     form.resetFields()
     form.setFieldsValue({
       display_name: account.display_name,
+      employee_number: account.employee_number,
       role_codes: account.roles,
     })
     setEditor({ kind: "edit", account })
@@ -104,15 +110,22 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
     setSaving(true)
     setError(null)
     try {
+      // 绑定员工时名称由档案提供，不把表单中隐藏的旧名称写回账号。
+      const body = { ...values }
+      if (values.employee_number || linkedWithoutNumber) delete body.display_name
       if (editor.kind === "create") {
         await apiRequest<Account>("/api/v1/platform/users", token, {
           method: "POST",
-          body: values,
+          body,
         })
       } else {
+        // 仅在主管理员明确改动工号时绑定或解绑；普通改角色不触碰身份关联。
+        const number = values.employee_number || null
+        if (number === (editor.account.employee_number ?? null)) delete body.employee_number
+        else body.employee_number = number
         await apiRequest<Account>(`/api/v1/platform/users/${editor.account.id}`, token, {
           method: "PATCH",
-          body: values,
+          body,
         })
       }
       setEditor(null)
@@ -173,6 +186,7 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
         columns={[
           { title: "账号", dataIndex: "username", width: 220 },
           { title: "显示名称", dataIndex: "display_name", width: 220 },
+          { title: "绑定工号", dataIndex: "employee_number", render: (number: string | null) => number || "未绑定" },
           {
             title: "角色",
             dataIndex: "roles",
@@ -187,10 +201,10 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
           {
             title: "操作",
             width: 190,
-            render: (_value, account: Account) => <Space>
-              <Button type="link" onClick={() => openEdit(account)}>编辑角色</Button>
+            render: (_value, account: Account) => <Space wrap size={8}>
+              <Button type="link" size="small" onClick={() => openEdit(account)}>编辑角色</Button>
               <Button
-                type="link"
+                type="link" size="small"
                 danger={account.status === "active"}
                 disabled={account.id === currentUserId && account.status === "active"}
                 title={account.id === currentUserId ? "不能停用当前登录账号" : undefined}
@@ -228,12 +242,20 @@ export function AccountWorkspace({ token, currentUserId }: AccountWorkspaceProps
               <Input.Password autoComplete="new-password" />
             </Form.Item>
           </>}
-          <Form.Item label="显示名称" name="display_name" rules={[{ required: true, message: "请输入显示名称" }]}>
-            <Input />
-          </Form.Item>
           <Form.Item label="角色" name="role_codes" rules={[{ required: true, message: "至少选择一个角色" }]}>
             <Select mode="multiple" options={roleOptions} />
           </Form.Item>
+          <Form.Item label="绑定工号" name="employee_number" getValueFromEvent={(e) => e.target.value || null}
+            extra="参与简历评估时须绑定本人花名册工号。修改或解除绑定后，该账号需重新登录。"
+            rules={[{ pattern: /^[0-9]{6}$/, message: "请输入六位数字工号，包括开头的 0" }]}>
+            <Input maxLength={6} inputMode="numeric" placeholder="例如 000123" allowClear />
+          </Form.Item>
+          {usesEmployeeName ? <Form.Item label="显示名称">
+            {editor?.kind === "edit" && employeeNumber === editor.account.employee_number && <div>{editor.account.display_name}</div>}
+            <Typography.Text type="secondary">随绑定员工档案的显示姓名更新，请在员工档案中修改。</Typography.Text>
+          </Form.Item> : <Form.Item label="显示名称" name="display_name" rules={[{ required: true, whitespace: true, message: "请输入显示名称" }]}>
+            <Input />
+          </Form.Item>}
           <Form.Item label="操作原因" name="reason" rules={[{ required: true, message: "请输入操作原因" }]}>
             <Input.TextArea rows={3} />
           </Form.Item>

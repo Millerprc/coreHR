@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+import { businessDate } from "../../../shared/businessDate"
 import { positionApi } from "./position-api"
 import type {
   GradeRange,
@@ -34,13 +35,12 @@ export const parentType = (
       ? "CATEGORY"
       : undefined
 export function today() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  return businessDate()
 }
 export function nextDate(date: string) {
-  const d = new Date(`${date}T12:00:00`)
-  d.setDate(d.getDate() + 1)
-  const next = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + 1)
+  const next = d.toISOString().slice(0, 10)
   return next > today() ? next : today()
 }
 export async function allDimensions(

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+// UI-BUTTON-20261201: 撤销确认显示危险主按钮，取消编辑排在提交之前。
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -141,6 +142,7 @@ describe("OrganizationDetailWorkspace", () => {
     const call = vi.mocked(fetch).mock.calls.find(([path, init]) => String(path).endsWith("/versions") && init?.method === "POST")!
     expect(JSON.parse(String(call[1]?.body)).command.change_reason).toBe("调整组织职责")
     expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty("hrg_person_ids")
+    expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty("leader_person_ids")
   })
 
   it("does not offer editing for a historical timepoint", async () => {
@@ -184,7 +186,12 @@ describe("OrganizationDetailWorkspace", () => {
     await screen.findByRole("tab", { name: "变更记录" })
     fireEvent.click(screen.getByRole("tab", { name: "变更记录" }))
     fireEvent.click(await screen.findByRole("button", { name: /撤\s*销/ }))
-    fireEvent.click(await screen.findByRole("button", { name: "确认撤销" }))
+    const confirmCancel = await screen.findByRole("button", { name: "确认撤销" })
+    expect(confirmCancel).toHaveClass("ant-btn-primary", "ant-btn-dangerous")
+    const cancelEdit = screen.getByRole("button", { name: "取消编辑" })
+    expect(cancelEdit).not.toHaveClass("ant-btn-dangerous")
+    expect(cancelEdit.compareDocumentPosition(confirmCancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(confirmCancel)
     expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).endsWith("/cancel"))).toBe(false)
     fireEvent.change(screen.getByLabelText("撤销原因"), { target: { value: "计划撤回" } })
     fireEvent.click(screen.getByRole("button", { name: "确认撤销" }))

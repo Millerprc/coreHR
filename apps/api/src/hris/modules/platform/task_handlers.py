@@ -137,9 +137,33 @@ async def _execute_attendance_calculation(
     )
 
 
+async def _execute_bpms_hr_event(db: AsyncSession, task: BackgroundTask) -> dict[str, Any]:
+    # BPMS-SCENARIOS-20261201: only a completed BPMS approval can authorize delayed effects.
+    from sqlalchemy import select
+    from hris.modules.bpms.models import BPMSSubmission
+    from hris.modules.workflow.models import WorkflowInstance
+    from hris.modules.workflow.extended_service import LifecycleService
+    from hris.modules.workforce.models import HrEvent
+    event = await db.get(HrEvent, UUID(task.payload["event_id"]), with_for_update=True)
+    if event is None:
+        raise ValueError("BPMS event missing")
+    instance = await db.get(WorkflowInstance, event.workflow_instance_id) if event.workflow_instance_id else None
+    submission = await db.scalar(select(BPMSSubmission).where(BPMSSubmission.runtime_instance_id == event.workflow_instance_id))
+    if instance is None or submission is None or instance.status != "completed" or instance.business_object_type != "hr_event" or instance.business_object_id != event.id:
+        raise ValueError("BPMS completed approval required")
+    if event.status == "completed":
+        return {"executed": False, "already_completed": True}
+    service = LifecycleService(db, actor_id=UUID(task.payload["actor_id"]), trace_id="bpms-due-event")
+    if event.effective_date > service._business_today():
+        raise ValueError("BPMS event not yet due")
+    executed = await service._execute_hr_event_if_due(event)
+    return {"executed": executed}
+
+
 TASK_HANDLERS: dict[str, Handler] = {
     IMPORT_BATCH_EXECUTE: _execute_import_batch,
     ATTENDANCE_CALCULATE: _execute_attendance_calculation,
+    "bpms.hr_event.execute": _execute_bpms_hr_event,
 }
 
 

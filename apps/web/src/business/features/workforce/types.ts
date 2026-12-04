@@ -10,6 +10,10 @@ export interface Page<T> {
 
 
 export interface Person {
+  // PEOPLE-LIST-20261201: 列表接口批量汇总任职信息，档案接口可不返回。
+  readonly primary_organization_name?: string | null
+  readonly primary_job_name?: string | null
+  readonly hire_date?: string | null
   readonly id: string
   readonly employee_number: string | null
   readonly legal_name: string
@@ -17,6 +21,10 @@ export interface Person {
   readonly former_name: string | null
   readonly gender_code: string | null
   readonly birth_date: string | null
+  // EMP-IMPORT-20261130: optional initialization details, also readable in the archive.
+  readonly first_work_date?: string | null
+  readonly nickname?: string | null
+  readonly notes?: string | null
   readonly ethnicity_code: string | null
   readonly nationality_code: string | null
   readonly country_code: string | null
@@ -48,6 +56,10 @@ export interface EmploymentAssignment {
   readonly employment_id: string
   readonly organization_id: string
   readonly job_id: string | null
+  readonly level_id?: string | null
+  readonly grade_id?: string | null
+  readonly level_code?: string | null
+  readonly grade_code?: string | null
   readonly relation_type: "primary" | "concurrent" | "secondment" | "project" | "virtual"
   readonly effective_from: string
   readonly effective_to: string | null
@@ -186,13 +198,14 @@ export interface EmergencyContact {
   readonly id: string
   readonly masked_name: string
   readonly relationship_code: string
-  readonly masked_phone: string
+  readonly masked_phone: string | null
   readonly effective_from: string
   readonly effective_to: string | null
 }
 
 
 export interface EducationRecord {
+  readonly masked_education_description?: string | null
   readonly id: string
   readonly masked_institution_name: string
   readonly education_level_code: string
@@ -205,6 +218,7 @@ export interface EducationRecord {
 
 
 export interface WorkExperience {
+  readonly masked_job_description?: string | null
   readonly id: string
   readonly masked_employer_name: string
   readonly masked_job_title: string | null
@@ -219,6 +233,10 @@ export interface FamilyMember {
   readonly id: string
   readonly masked_name: string
   readonly relationship_code: string
+  readonly masked_phone?: string | null
+  readonly masked_occupation?: string | null
+  readonly masked_notes?: string | null
+  readonly is_emergency_contact?: boolean
   readonly effective_from: string
   readonly effective_to: string | null
 }
@@ -228,7 +246,6 @@ export interface PersonnelSubrecords {
   readonly documents: readonly PersonDocument[]
   readonly contacts: readonly PersonContact[]
   readonly addresses: readonly PersonAddress[]
-  readonly emergencyContacts: readonly EmergencyContact[]
   readonly educationRecords: readonly EducationRecord[]
   readonly workExperiences: readonly WorkExperience[]
   readonly familyMembers: readonly FamilyMember[]
@@ -271,9 +288,13 @@ export interface JobDimension {
 
 
 export interface LegalEntity {
+  // ORG-LEGAL-STATUS-20261201: 由服务端业务时区计算，不从管理状态推导。
+  readonly effective_status?: "not_yet_effective" | "effective" | "expired"
   readonly id: string
   readonly code: string
   readonly name: string
+  readonly registered_name?: string | null
+  readonly registration_number?: string | null
   readonly country_code: string
   readonly status: string
   readonly effective_from: string
@@ -297,6 +318,30 @@ export interface OccupancyRule {
   readonly version: number
 }
 
+
+export interface HeadcountSnapshotBatch {
+  readonly id: string
+  readonly snapshot_type: "month_start" | "month_end"
+  readonly period_month: string
+  readonly timezone: string
+  readonly boundary_at: string
+  readonly rule_version: string
+  readonly version: number
+  readonly parent_batch_id: string | null
+  readonly status: string
+  readonly reason: string | null
+  readonly created_at: string
+  readonly row_count: number
+}
+
+export interface HeadcountSnapshotLine {
+  readonly id: string
+  readonly organization_code: string
+  readonly job_code: string
+  readonly planned_count: string | null
+  readonly plan_version: number | null
+  readonly person_count: number
+}
 
 export interface HeadcountFreeze {
   readonly id: string
@@ -336,6 +381,12 @@ export interface HeadcountResult {
 }
 
 
+export interface RequestContact {
+  readonly id: string
+  readonly employee_number: string | null
+  readonly name: string
+}
+
 export interface RecruitmentRequest {
   readonly id: string
   readonly request_number: string
@@ -343,7 +394,26 @@ export interface RecruitmentRequest {
   readonly job_id: string
   readonly requested_count: number
   readonly target_month: string | null
-  readonly status: "draft" | "submitted" | "closed" | "cancelled"
+  readonly status: "draft" | "submitted" | "closed" | "cancelled" | "approved" | "rejected" | "published"
   readonly reason: string
   readonly workflow_instance_id: string | null
+  readonly recruitment_type_code?: string | null
+  readonly campus_batch_code?: string | null
+  readonly work_location_codes?: string[]
+  readonly valid_from?: string | null
+  readonly valid_to?: string | null
+  readonly position_title?: string | null
+  readonly jd?: string | null
+  readonly salary_min?: string | null
+  readonly salary_max?: string | null
+  readonly currency?: string | null
+  readonly salary_period?: "month" | "year" | null
+  readonly published_at?: string | null
+  readonly bpms_submission_id?: string | null
+  readonly revision?: number
+  readonly pending_change_submission_id?: string | null
+  readonly leader_person_ids?: string[]
+  readonly hrg_person_ids?: string[]
+  readonly leader_persons?: RequestContact[]
+  readonly hrg_persons?: RequestContact[]
 }

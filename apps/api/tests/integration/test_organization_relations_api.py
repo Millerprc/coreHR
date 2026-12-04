@@ -166,7 +166,7 @@ async def test_legal_leader_and_bp_relations_are_effective_dated(
     bp_command = _command(1)
     bp_payload = {
         "person_id": str(people[4].id),
-        "bp_type": "HRBP",
+        "bp_type": "EBP",
         "organization_ids": [str(first_org.id), str(second_org.id)],
         "effective_from": today.isoformat(),
         "command": bp_command,
@@ -177,7 +177,7 @@ async def test_legal_leader_and_bp_relations_are_effective_dated(
         json=bp_payload,
     )
     assert membership.status_code == 201, membership.text
-    assert membership.json()["bp_type"] == "HRBP"
+    assert membership.json()["bp_type"] == "EBP"
     assert set(membership.json()["organization_ids"]) == {
         str(first_org.id),
         str(second_org.id),

@@ -63,12 +63,26 @@ export interface Candidate {
 
 
 export interface JobApplication {
+  readonly has_resume_file?: boolean
+  readonly paused?: boolean
+  readonly stage_label?: string | null
+  readonly attempt_no?: number
   readonly id: string
   readonly candidate_id: string
   readonly recruitment_request_id: string
   readonly status: string
   readonly current_stage: string | null
   readonly offer_payload: Record<string, unknown>
+}
+
+export type ApplicationGroup = "all" | "active" | "screening" | "interview" | "offer" | "hired" | "ended"
+export interface ApplicationRow extends JobApplication {
+  readonly candidate_name: string
+  readonly job_title: string | null
+  readonly organization_name: string | null
+  readonly request_number: string
+  readonly applied_at: string
+  readonly is_legacy_request: boolean
 }
 
 

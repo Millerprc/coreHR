@@ -6,8 +6,8 @@
 > 版本：v0.1
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧 HR 业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员档案扩展属性）；[07-人员档案领域规范](../01-foundation/07-人员档案领域规范.md)
-> 依赖功能：[WFC-PEOPLE-F001 人员中心与员工档案](../WFC-workforce-core/WFC-people/WFC-PEOPLE-F001-person-profile.md)（宿主 Drawer）；[WFC-LABEL-F001 员工标签页签](../WFC-workforce-core/WFC-label/WFC-LABEL-F001-person-label-tab.md)（宿主页签与标签库数据源）
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（人员档案扩展属性）；[07-人员档案领域规范](../../../01-foundation/07-人员档案领域规范.md)
+> 依赖功能：[WFC-PEOPLE-F001 人员中心与员工档案](../WFC-people/WFC-PEOPLE-F001-person-profile.md)（宿主 Drawer）；[WFC-LABEL-F001 员工标签页签](WFC-LABEL-F001-person-label-tab.md)（宿主页签与标签库数据源）
 > 最后更新：2026-10-24
 
 ## 1. 背景与期望结果
@@ -34,7 +34,7 @@
 
 ### 2.2 不纳入范围
 
-- 员工标签页签的读取与结束：独立成 [WFC-LABEL-F001 员工标签页签](../WFC-workforce-core/WFC-label/WFC-LABEL-F001-person-label-tab.md)。
+- 员工标签页签的读取与结束：独立成 [WFC-LABEL-F001 员工标签页签](WFC-LABEL-F001-person-label-tab.md)。
 - 单条新增标签的 API（`POST /persons/{person_id}/labels`）：契约与端点已存在，但页面无入口，本功能不描述该入口（见 WFC-LABEL-F001 §18 Q-03）。
 - 标签库本身的维护：标签库是基础资料字典，维护走「基础资料」工作区（`label_library.py:34-38`）。
 - 标签的「恢复」入口、AI 标签的生成链路：当前不存在（见 WFC-LABEL-F001 §18 Q-04、Q-07）。
@@ -242,7 +242,7 @@
 - 无权限或未启用模块时：无 `WORKFORCE_ADMIN` 时「员工标签」页签不挂载（`PeopleWorkspace.tsx:339-347`），「新增标签」按钮因此不存在；即使直接调用批量接口也会 403。
 - 宿主页：列表。宿主页是「人员中心」列表，Modal 叠加在员工档案 Drawer 之上（见 WFC-PEOPLE-F001）。
 - 交互载体：`MODAL`。宽 520，与 D-068 的轻量表单边界一致。
-- 选择理由：批量新增标签是单任务、4 个字段、2 个分组、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内；不满足 `DRAWER`（无需保留宿主页预览并对照标签列表做多选核对）与 `NEW_TAB`（字段数与分组数均远低于升级线）的升级条件。画板登记的 `carrier: MODAL`、`carrierWidth: 520`、`nestedIn: BUE0c` 与实现一致。
+- 选择理由：批量新增标签是单任务、4 个字段、2 个分组、无页内标签、无多步骤、无并行参照需求，落在 [Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md) §3 的 `MODAL` 默认边界内；不满足 `DRAWER`（无需保留宿主页预览并对照标签列表做多选核对）与 `NEW_TAB`（字段数与分组数均远低于升级线）的升级条件。画板登记的 `carrier: MODAL`、`carrierWidth: 520`、`nestedIn: BUE0c` 与实现一致。
 - 路由或深链接：宿主页为 hash 路由 `#people`；Modal 不占用独立路由，关闭后回到宿主 Drawer 的「员工标签」页签并保留该页签的已加载内容（宿主组件未被卸载）。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。
 - 画板ID/名称/原型版本：`FmBa4` / 「批量新增标签 Modal · D-068 v1.0」 / `v1.0`（画板 1440×960，`carrier: MODAL`、`carrierWidth: 520`、`nestedIn: BUE0c`）。

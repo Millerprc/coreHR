@@ -1,5 +1,7 @@
 alembic==1.14.0
 openpyxl==3.1.5
+# PEOPLE-AVATAR-20261201: decode and normalize uploaded profile images locally.
+pillow==13.0.0
 defusedxml==0.7.1
 cryptography==49.0.0
 fastapi==0.118.0

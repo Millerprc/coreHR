@@ -5,6 +5,8 @@ import { apiRequest } from "../../client"
 import type {
   HeadcountFreeze,
   HeadcountResult,
+  HeadcountSnapshotBatch,
+  HeadcountSnapshotLine,
   Job,
   JobDimension,
   LegalEntity,
@@ -115,6 +117,9 @@ export const workforceApi = {
     token,
     { method: "POST", body: { effective_to: effectiveTo, reason } },
   ),
+  setPersonalContact: (token: string, personId: string, kind: "personal_phone" | "personal_email", value: string | null, expectedId: string | null) =>
+    apiRequest<void>(`/api/v1/workforce/persons/${personId}/personal-contact-fields/${kind}`, token,
+      { method: "PUT", body: {value, expected_id: expectedId} }),
   revealSensitiveValue: (
     token: string,
     personId: string,
@@ -152,10 +157,16 @@ export const workforceApi = {
     apiRequest<JobDimension>("/api/v1/workforce/job-dimensions", token, { method: "POST", body }),
   createJobDimensionVersion: (token: string, dimensionId: string, body: unknown) =>
     apiRequest<JobDimension>(`/api/v1/workforce/job-dimensions/${dimensionId}/versions`, token, { method: "POST", body }),
-  legalEntities: (token: string) =>
-    apiRequest<Page<LegalEntity>>("/api/v1/workforce/legal-entities?limit=200&offset=0", token),
+  legalEntities: (token: string, limit = 200, offset = 0) =>
+    apiRequest<Page<LegalEntity>>(`/api/v1/workforce/legal-entities?limit=${limit}&offset=${offset}`, token),
   createLegalEntity: (token: string, body: unknown) =>
     apiRequest<LegalEntity>("/api/v1/workforce/legal-entities", token, { method: "POST", body }),
+  // ORG-LEGAL-20261201: 基础资料中的法人主体直接维护接口。
+  updateLegalEntity: (token: string, id: string, body: unknown) =>
+    apiRequest<LegalEntity>(`/api/v1/workforce/legal-entities/${id}`, token, { method: "PATCH", body }),
+  // ORG-LEGAL-STATUS-20261201: 启停独立于日期有效性。
+  setLegalEntityStatus: (token: string, id: string, status: "active" | "inactive") =>
+    apiRequest<LegalEntity>(`/api/v1/workforce/legal-entities/${id}/status`, token, { method: "POST", body: { status } }),
   organizations: async (token: string) =>
     flattenOrganizations(await apiRequest<readonly OrganizationTreeNode[]>("/api/v1/organizations/tree", token)),
   headcountResults: (
@@ -187,6 +198,16 @@ export const workforceApi = {
     }),
   createSnapshot: (token: string, body: unknown) =>
     apiRequest("/api/v1/workforce/headcount-snapshots", token, { method: "POST", body }),
+  snapshotBatches: (token: string, month: string, limit: number, offset: number) => {
+    const params = new URLSearchParams({ period_month: month + "-01", limit: String(limit), offset: String(offset) })
+    return apiRequest<Page<HeadcountSnapshotBatch>>(`/api/v1/workforce/headcount-snapshots?${params}`, token)
+  },
+  snapshotLines: (token: string, id: string, limit: number, offset: number, organizationId?: string, jobId?: string) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+    if (organizationId) params.set("organization_id", organizationId)
+    if (jobId) params.set("job_id", jobId)
+    return apiRequest<Page<HeadcountSnapshotLine>>(`/api/v1/workforce/headcount-snapshots/${id}/lines?${params}`, token)
+  },
   recruitmentRequests: (token: string) =>
     apiRequest<Page<RecruitmentRequest>>("/api/v1/lifecycle/recruitment-requests?limit=200&offset=0", token),
   createRecruitmentRequest: (token: string, body: unknown) =>

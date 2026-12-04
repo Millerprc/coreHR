@@ -6,10 +6,9 @@
 // Requirement: D-013 — 只允许查看当前与历史时点，未来时点由后端拒绝。
 
 
+import { businessDate } from "../../../shared/businessDate"
 export function localDate(): string {
-  const now = new Date()
-  const offset = now.getTimezoneOffset() * 60_000
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  return businessDate()
 }
 
 

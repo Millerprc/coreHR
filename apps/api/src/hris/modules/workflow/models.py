@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -168,6 +169,8 @@ class WorkflowTransition(UuidPrimaryKeyMixin, Base):
 
 class Candidate(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "candidates"
+    mobile_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    email_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
 
     candidate_number: Mapped[str] = mapped_column(
         String(50),
@@ -187,12 +190,27 @@ class Candidate(UuidPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
+class SubmittedResume(UuidPrimaryKeyMixin, Base):
+    """一次单投/批投只保留一份不可变密文，文件名亦不以明文保存。"""
+    __tablename__ = "ats_submitted_resumes"
+    key_version: Mapped[str] = mapped_column(String(80))
+    nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class JobApplication(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "job_applications"
+    resume_snapshot_id: Mapped[UUID | None] = mapped_column(ForeignKey("ats_submitted_resumes.id"))
+
+    @property
+    def has_resume_file(self):
+        return self.resume_snapshot_id is not None
     __table_args__ = (
-        UniqueConstraint("candidate_id", "recruitment_request_id"),
+        UniqueConstraint("candidate_id", "recruitment_request_id", "attempt_no", name="uq_application_attempt"),
     )
 
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    referrer_person_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("persons.id"))
     candidate_id: Mapped[UUID] = mapped_column(
         Uuid,
         ForeignKey("candidates.id"),
@@ -212,6 +230,15 @@ class JobApplication(UuidPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=dict,
     )
+
+
+class Screening(TimestampMixin, Base):
+    """同一个人在同一应聘即使兼任两种评估角色，也只填写一份评估。"""
+    __tablename__ = "ats_resume_screenings"
+    application_id: Mapped[UUID] = mapped_column(ForeignKey("job_applications.id"), primary_key=True)
+    person_id: Mapped[UUID] = mapped_column(ForeignKey("persons.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    fields: Mapped[dict] = mapped_column(JSON)
 
 
 class ApplicationHireConversion(UuidPrimaryKeyMixin, TimestampMixin, Base):

@@ -12,6 +12,13 @@ import type {
 } from "./types"
 
 const TOKEN_KEY = "corehr.business.access_token"
+const SESSION_MARKER = "corehr.business.tab_group"
+const LOGOUT_SIGNAL = "corehr.business.logout_group"
+
+function newMarker(): string {
+  // getRandomValues 也适用于演示局域网的 HTTP 页面；标识不由 token 派生，不是认证凭证。
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("")
+}
 
 
 interface ApiErrorBody {
@@ -50,6 +57,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
 
 
 export interface ApiRequestOptions {
+  readonly cache?: RequestCache
   readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   readonly body?: unknown
   readonly signal?: AbortSignal
@@ -63,6 +71,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const response = await fetch(path, {
     method: options.method ?? "GET",
+    cache: options.cache,
     headers: {
       Authorization: `Bearer ${token}`,
       ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -99,17 +108,35 @@ export async function apiDownload(
 
 
 export function storedToken(): string | null {
-  return sessionStorage.getItem(TOKEN_KEY)
+  const token = sessionStorage.getItem(TOKEN_KEY)
+  if (token && !sessionStorage.getItem(SESSION_MARKER)) sessionStorage.setItem(SESSION_MARKER,newMarker())
+  return token
 }
 
 
 export function storeToken(token: string): void {
+  sessionStorage.setItem(SESSION_MARKER,newMarker())
   sessionStorage.setItem(TOKEN_KEY, token)
 }
 
 
-export function clearToken(): void {
+export function clearToken(notifyPeers = true): void {
+  const marker=sessionStorage.getItem(SESSION_MARKER)
   sessionStorage.removeItem(TOKEN_KEY)
+  sessionStorage.removeItem(SESSION_MARKER)
+  if (notifyPeers && marker) {
+    // 同源新标签继承会话分组；独立登录得到另一分组。跨标签事件只带随机分组号。
+    try {localStorage.setItem(LOGOUT_SIGNAL,marker);localStorage.removeItem(LOGOUT_SIGNAL)}
+    catch { /* 共享存储不可用时，页面恢复可见会向服务器重新验证。 */ }
+  }
+}
+
+export function onPeerLogout(callback:()=>void):()=>void {
+  const listen=(event:StorageEvent)=>{
+    if(event.key===LOGOUT_SIGNAL && event.newValue && event.newValue===sessionStorage.getItem(SESSION_MARKER))callback()
+  }
+  window.addEventListener("storage",listen)
+  return ()=>window.removeEventListener("storage",listen)
 }
 
 
@@ -124,7 +151,7 @@ export async function login(username: string, password: string): Promise<LoginRe
 
 
 export function getProfile(token: string): Promise<UserProfile> {
-  return apiRequest<UserProfile>("/api/v1/auth/me", token)
+  return apiRequest<UserProfile>("/api/v1/auth/me", token, {cache:"no-store"})
 }
 
 

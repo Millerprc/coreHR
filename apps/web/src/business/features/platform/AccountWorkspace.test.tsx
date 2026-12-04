@@ -21,6 +21,41 @@ describe("AccountWorkspace", () => {
   beforeEach(() => vi.restoreAllMocks())
   afterEach(() => vi.unstubAllGlobals())
 
+  it.each(["create", "edit", "rebind", "unbind"] as const)("uses the employee name only while bound: %s", async mode => {
+    const bound = {...currentUser, person_id:"synthetic-person", employee_number:"000123", display_name:"档案姓名"}
+    const writes: Record<string,unknown>[] = []
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/users?")) return Response.json({items:[bound], total:1})
+      if (String(input).endsWith("/roles")) return Response.json({items:[]})
+      if (init?.method === "POST" || init?.method === "PATCH") writes.push(JSON.parse(String(init.body)))
+      return Response.json(bound)
+    }))
+    render(<AccountWorkspace token="synthetic" currentUserId={currentUser.id} />)
+    await screen.findByText("档案姓名")
+    fireEvent.click(screen.getByRole("button", {name: mode === "create" ? "新建账号" : "编辑角色"}))
+    const drawer = within(await screen.findByRole("dialog"))
+    if (mode === "create") {
+      fireEvent.change(drawer.getByLabelText("登录账号"), {target:{value:"bound.test"}})
+      fireEvent.change(drawer.getByLabelText("初始密码"), {target:{value:"synthetic-password"}})
+      fireEvent.change(drawer.getByLabelText("绑定工号"), {target:{value:"000123"}})
+    } else if (mode !== "edit") {
+      fireEvent.change(drawer.getByLabelText("绑定工号"), {target:{value:mode === "rebind" ? "000456" : ""}})
+    }
+    if (mode === "unbind") {
+      fireEvent.change(await drawer.findByLabelText("显示名称"), {target:{value:"自定义名称"}})
+    } else {
+      await waitFor(() => expect(drawer.getByText("随绑定员工档案的显示姓名更新，请在员工档案中修改。")).toBeVisible())
+      expect(drawer.queryByRole("textbox", {name:"显示名称"})).not.toBeInTheDocument()
+    }
+    fireEvent.change(drawer.getByLabelText("操作原因"), {target:{value:"测试操作"}})
+    fireEvent.click(drawer.getByRole("button",{name:/保\s*存/}))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    if (mode === "unbind") expect(writes[0]).toMatchObject({display_name:"自定义名称", employee_number:null})
+    else expect(writes[0]).not.toHaveProperty("display_name")
+    if (mode === "edit") expect(writes[0]).not.toHaveProperty("employee_number")
+    if (mode === "rebind" || mode === "create") expect(writes[0].employee_number).toBe(mode === "rebind" ? "000456" : "000123")
+  })
+
   it("creates an SSC account without exposing its initial password", async () => {
     let accounts = [currentUser]
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -81,6 +116,10 @@ describe("AccountWorkspace", () => {
     expect(await screen.findByText("synthetic-admin")).toBeInTheDocument()
     const currentUserDeactivate = screen.getByRole("button", { name: "停用" })
     expect(currentUserDeactivate).toBeDisabled()
+    // UI-BUTTON-20261201: 紧凑操作样式保留当前账号的停用保护。
+    expect(currentUserDeactivate).toHaveClass("ant-btn-link", "ant-btn-sm", "ant-btn-dangerous")
+    expect(screen.getByRole("button", { name: "编辑角色" })).toHaveClass("ant-btn-link", "ant-btn-sm")
+    expect(screen.getByRole("button", { name: "新建账号" })).toHaveClass("ant-btn-primary")
 
     fireEvent.click(screen.getByRole("button", { name: "新建账号" }))
     const dialog = await screen.findByRole("dialog", { name: "新建账号" })

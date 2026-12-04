@@ -1,0 +1,28 @@
+/* PLT-HOME: 整行收件箱，事项不按今天、昨天分组；窄屏保留操作与来源。 */
+.workbench { display: grid; gap: 20px; min-width: 0; }
+.workbench-heading,.workbench-foot,.workbench-links,.workbench-calendar { display:flex; align-items:center; gap:10px; }
+.workbench-heading,.workbench-foot { justify-content:space-between; }
+.workbench-heading h2.ant-typography { margin:0 0 4px; }
+.workbench-calendar,.workbench-sort,.workbench-copy small,.workbench-list time,.workbench-foot,.workbench-links strong { color:#53657b; }
+.workbench-calendar,.workbench-list time,.workbench-foot,.workbench-links { font-size:13px; }
+.workbench-box { min-width:0; padding:4px clamp(12px,2vw,24px) 12px; background:#fff; border:1px solid #dfe6ef; border-radius:8px; }
+.workbench-box .ant-tabs-nav { margin-bottom:0; }
+.workbench-list { padding:0; margin:0; list-style:none; }
+.workbench-list li { display:grid; grid-template-columns:38px minmax(0,1fr) 6em 10.5em auto; gap:16px; align-items:center; padding:14px 0; border-bottom:1px solid #e5eaf1; }
+.workbench-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:8px; background:#edf2fc; color:#295cb8; }
+.workbench-icon.is-message { background:#e8f4f1; color:#107565; }
+.workbench-kind { color:#2758b0; font-size:13px; }
+.workbench-kind.is-message { color:#117365; }
+.workbench-copy { display:grid; gap:3px; min-width:0; overflow-wrap:anywhere; }
+.workbench-copy strong { color:#1c314e; font-weight:600; }
+.workbench-foot { padding-top:14px; }
+.workbench-links { flex-wrap:wrap; gap:4px; }
+.workbench-links strong { margin-right:4px; }
+@media(max-width:1023px) {
+  .workbench-list li { grid-template-columns:32px minmax(0,1fr) auto; gap:5px 10px; }
+  .workbench-icon { width:32px; height:32px; }
+  .workbench-list .ant-btn { grid-column:3;grid-row:1 / span 2; }
+  .workbench-kind { grid-column:2; }
+  .workbench-list time { grid-column:2; font-size:12px; }
+}
+@media(max-width:680px) { .workbench-calendar,.workbench-sort { display:none; } }

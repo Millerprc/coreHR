@@ -1,18 +1,22 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { Alert, Button, Checkbox, Form, Input, Modal, Select, Space, Typography } from "antd"
+import { useEffect, useMemo, useState } from "react"
 
 import { workforceApi } from "../workforce/api"
 import type { LegalEntity, Person, RecruitmentRequest } from "../workforce/types"
 import { lifecycleApi } from "./api"
-import type { Candidate, JobApplication } from "./types"
+import { ReceivedResumeField } from "./ReceivedResumeField"
+import { ApplicationDetail, ApplicationLedger, pageSize } from "./ApplicationLedger"
+import type { ApplicationGroup, ApplicationRow, Candidate, JobApplication } from "./types"
 
 
 interface ApplicationPanelProps {
   readonly token: string
   readonly canAdmin: boolean
+  readonly workspaceStage?: "interview" | "offer"
 }
 
 
@@ -40,17 +44,32 @@ const nextStatuses: Record<string, readonly string[]> = {
   active: ["screening", "rejected", "withdrawn"],
   screening: ["interview", "rejected", "withdrawn"],
   interview: ["offer", "rejected", "withdrawn"],
-  offer: ["rejected", "withdrawn"],
+  offer: ["offer_declined", "rejected", "withdrawn"],
+}
+const stageText: Record<string, string> = {
+  active: "已投递", screening: "简历评估中", interview: "面试中", offer: "Offer 环节",
+  hired: "已录用", rejected: "未通过", withdrawn: "已撤回", offer_declined: "已拒绝 Offer",
 }
 
 
-export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
+export function ApplicationPanel(props: ApplicationPanelProps) {
+  // ATS 专页使用同一份应聘记录；切换入口时清空前一页的筛选、抽屉与录用草稿。
+  return <ApplicationWorkspace key={props.workspaceStage ?? "all"} {...props}/>
+}
+
+function ApplicationWorkspace({ token, canAdmin, workspaceStage }: ApplicationPanelProps) {
   const [candidates, setCandidates] = useState<readonly Candidate[]>([])
-  const [applications, setApplications] = useState<readonly JobApplication[]>([])
+  const [applications, setApplications] = useState<readonly ApplicationRow[]>([])
+  const [group,setGroup] = useState<ApplicationGroup>(workspaceStage ?? "all")
+  const [page,setPage] = useState(1)
+  const [total,setTotal] = useState(0)
+  const [counts,setCounts] = useState<Record<ApplicationGroup,number>|null>(null)
+  const [detail,setDetail] = useState<ApplicationRow|null>(null)
+  const [refresh,setRefresh] = useState(0)
+  const load = () => setRefresh(n => n + 1)
   const [requests, setRequests] = useState<readonly RecruitmentRequest[]>([])
   const [legalEntities, setLegalEntities] = useState<readonly LegalEntity[]>([])
   const [persons, setPersons] = useState<readonly Person[]>([])
-  const [candidateOpen, setCandidateOpen] = useState(false)
   const [applicationOpen, setApplicationOpen] = useState(false)
   const [hireOpen, setHireOpen] = useState(false)
   const [hireApplicationRecord, setHireApplicationRecord] = useState<JobApplication | null>(null)
@@ -60,8 +79,8 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
   const [personSearching, setPersonSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [hireError, setHireError] = useState<string | null>(null)
-  const [candidateForm] = Form.useForm()
   const [applicationForm] = Form.useForm()
+  const registrationCandidate=Form.useWatch("candidate_id",applicationForm)
   const [hireForm] = Form.useForm<HireFormValues>()
   const sameLegalEntities = Form.useWatch("same_legal_entities", hireForm) ?? true
   const existingPersonId = Form.useWatch("existing_person_id", hireForm)
@@ -73,48 +92,48 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
     existingPersonId && useExistingPrimaryDocumentValue,
   )
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let active = true
     setLoading(true)
     setError(null)
-    try {
-      const [candidatePage, applicationPage, requestPage, legalPage, personPage] = await Promise.all([
-        lifecycleApi.candidates(token),
-        lifecycleApi.applications(token),
-        workforceApi.recruitmentRequests(token),
-        workforceApi.legalEntities(token),
-        workforceApi.persons(token),
-      ])
-      setCandidates(candidatePage.items)
-      setApplications(applicationPage.items)
-      setRequests(requestPage.items)
-      setLegalEntities(legalPage.items)
-      setPersons(personPage.items)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "应聘数据加载失败")
-    } finally {
-      setLoading(false)
-    }
-  }, [token])
+    setApplications([])
+    void lifecycleApi.applications(token,group,page,pageSize).then(result => {
+      if (!active) return
+      setCounts(result.stage_counts)
+      setTotal(result.total)
+      if (page > 1 && !result.items.length && (page-1)*pageSize >= result.total) {
+        setPage(Math.max(1, Math.ceil(result.total/pageSize)))
+        return
+      }
+      setApplications(result.items)
+    }).catch(e=>{if(active){setError(e instanceof Error?e.message:"应聘记录加载失败");setCounts(null);setTotal(0)}})
+      .finally(()=>{if(active)setLoading(false)})
+    return ()=>{active=false}
+  },[token,group,page,refresh])
 
-  useEffect(() => { void load() }, [load])
-
-  async function createCandidate(values: Record<string, string>): Promise<void> {
+  async function openRegistration() {
     setSaving(true)
     setError(null)
     try {
-      await lifecycleApi.createCandidate(token, {
-        display_name: values.display_name,
-        contact_payload: { mobile: values.mobile || null, email: values.email || null },
-      })
-      candidateForm.resetFields()
-      setCandidateOpen(false)
-      await load()
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "候选人创建失败")
-    } finally {
-      setSaving(false)
-    }
+      const [people,jobs] = await Promise.all([lifecycleApi.candidates(token), workforceApi.recruitmentRequests(token)])
+      setCandidates(people.items)
+      setRequests(jobs.items)
+      setApplicationOpen(true)
+    } catch(e) {setError(e instanceof Error?e.message:"登记资料加载失败")}
+    finally {setSaving(false)}
   }
+
+  async function downloadResume(id:string){
+    try{
+      const r=await fetch("/api/v1/lifecycle/applications/"+encodeURIComponent(id)+"/submitted-resume",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
+      if(!r.ok)throw new Error("无法下载本次投递简历（"+r.status+"）")
+      const encoded=r.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      const name=encoded?decodeURIComponent(encoded):"投递简历"
+      const url=URL.createObjectURL(await r.blob()), a=document.createElement("a")
+      a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+    }catch(e){setError(e instanceof Error?e.message:"附件下载失败")}
+  }
+
 
   async function createApplication(values: Record<string, string>): Promise<void> {
     setSaving(true)
@@ -123,11 +142,12 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
       await lifecycleApi.createApplication(token, {
         candidate_id: values.candidate_id,
         recruitment_request_id: values.recruitment_request_id,
+        resume_id: values.resume_id,
         current_stage: "screening",
       })
       applicationForm.resetFields()
       setApplicationOpen(false)
-      await load()
+      load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "应聘记录创建失败")
     } finally {
@@ -144,7 +164,8 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
         current_stage: status,
         change_reason: `主管理员推进至 ${status}`,
       })
-      await load()
+      setDetail(null)
+      load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "应聘状态变更失败")
     } finally {
@@ -152,17 +173,28 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
     }
   }
 
-  function openHire(application: JobApplication): void {
+  async function openHire(application: JobApplication): Promise<void> {
+    // 招聘浏览不读取员工花名册；仅历史录用表单需要法人目录，员工按需搜索。
+    let entities: readonly LegalEntity[]
+    try {
+      entities = (await workforceApi.legalEntities(token)).items
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "法人目录加载失败")
+      return
+    }
+    setLegalEntities(entities)
+    setPersons([])
     setHireError(null)
     setHireApplicationRecord(application)
     setHireIdempotencyKey(globalThis.crypto.randomUUID())
     hireForm.setFieldsValue({
       employee_type_code: "REGULAR",
       same_legal_entities: true,
-      contract_legal_entity_id: legalEntities.length === 1 ? legalEntities[0].id : undefined,
+      contract_legal_entity_id: entities.length === 1 ? entities[0].id : undefined,
       primary_document_type_code: "NATIONAL_ID",
       primary_document_issuing_country_code: "CN",
     })
+    setDetail(null)
     setHireOpen(true)
   }
 
@@ -221,7 +253,7 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
         reason: values.reason.trim(),
       })
       closeHire()
-      await load()
+      load()
     } catch (caught) {
       setHireError(caught instanceof Error ? caught.message : "确认录用失败")
     } finally {
@@ -229,19 +261,6 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
     }
   }
 
-  async function deactivateCandidate(candidate: Candidate): Promise<void> {
-    const reason = window.prompt("请输入停用候选人的原因")?.trim()
-    if (!reason) return
-    setSaving(true)
-    try {
-      await lifecycleApi.updateCandidate(token, candidate.id, { status: "inactive", change_reason: reason })
-      await load()
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "候选人停用失败")
-    } finally {
-      setSaving(false)
-    }
-  }
 
   const candidateOptions = useMemo(() => candidates
     .filter((item) => item.status === "active")
@@ -259,69 +278,35 @@ export function ApplicationPanel({ token, canAdmin }: ApplicationPanelProps) {
     })), [persons])
 
   return <div className="lifecycle-panel-stack">
-    {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
+    {error && !detail && !applicationOpen && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
     <div className="panel-heading">
       <div>
-        <Typography.Title level={4}>候选人</Typography.Title>
-        <Typography.Text type="secondary">候选人是招聘过程记录；录用后可关联人员档案。</Typography.Text>
+        <Typography.Title level={4}>{workspaceStage==="interview"?"面试管理":workspaceStage==="offer"?"Offer 管理":"应聘记录"}</Typography.Title>
+        <Typography.Text type="secondary">{workspaceStage==="interview"?"查看面试中的应聘，记录面试结果或推进至 Offer 环节。":
+          workspaceStage==="offer"?"查看 Offer 环节的应聘并处理结果。":"按投递记录查看招聘需求、当前阶段和应聘状态。"}</Typography.Text>
       </div>
-      {canAdmin && <Space>
-        <Button onClick={() => setCandidateOpen(true)}>新建候选人</Button>
-        <Button type="primary" onClick={() => setApplicationOpen(true)}>登记应聘</Button>
-      </Space>}
+      {canAdmin && !workspaceStage && <Button type="primary" loading={saving} onClick={() => void openRegistration()}>登记应聘</Button>}
     </div>
-    <Table
-      size="small"
-      loading={loading}
-      rowKey="id"
-      dataSource={[...candidates]}
-      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无候选人" /> }}
-      columns={[
-        { title: "候选人编号", dataIndex: "candidate_number", width: 160 },
-        { title: "姓名", dataIndex: "display_name" },
-        { title: "手机", render: (_value, row) => String(row.contact_payload.mobile ?? "—") },
-        { title: "邮箱", render: (_value, row) => String(row.contact_payload.email ?? "—") },
-        { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "processing" : value === "converted" ? "success" : "default"}>{value}</Tag> },
-        { title: "人员档案", dataIndex: "linked_person_id", ellipsis: true, render: (value) => value ?? "—" },
-        { title: "操作", width: 100, render: (_value, row) => canAdmin && row.status === "active" ? <Button type="link" danger loading={saving} onClick={() => void deactivateCandidate(row)}>停用</Button> : null },
-      ]}
-    />
+    <ApplicationLedger group={group} page={page} total={total} rows={applications} loading={loading} counts={counts} showStageFilters={!workspaceStage}
+      select={next=>{setPage(1);setGroup(next)}} paginate={setPage} open={row=>{setError(null);setDetail(row)}}/>
+    <ApplicationDetail row={detail} close={()=>setDetail(null)} actions={<>
+      {error && <Alert type="error" showIcon title={error}/>}
+      {canAdmin && detail && <Space wrap>
+      {detail.has_resume_file && <Button onClick={()=>void downloadResume(detail.id)}>下载投递时简历</Button>}
+      {detail.status==="offer" && !detail.paused && detail.is_legacy_request &&
+        <Button loading={saving} onClick={()=>void openHire(detail)}>确认录用</Button>}
+      {(nextStatuses[detail.status]??[]).map(status=><Button key={status} loading={saving}
+        disabled={detail.paused && !["withdrawn","rejected","offer_declined"].includes(status)}
+        danger={["rejected","withdrawn","offer_declined"].includes(status)} onClick={()=>void changeStatus(detail,status)}>
+        {({withdrawn:"撤回",rejected:detail.status==="interview"?"面试失败":"不通过",offer_declined:"拒绝 Offer"} as Record<string,string>)[status]??stageText[status]}
+      </Button>)}</Space>}</>}/>
 
-    <Typography.Title level={4}>应聘记录</Typography.Title>
-    <Table
-      size="small"
-      loading={loading}
-      rowKey="id"
-      dataSource={[...applications]}
-      columns={[
-        { title: "候选人", dataIndex: "candidate_id", render: (value) => candidates.find((item) => item.id === value)?.display_name ?? value },
-        { title: "招聘需求", dataIndex: "recruitment_request_id", render: (value) => requests.find((item) => item.id === value)?.request_number ?? value },
-        { title: "当前阶段", dataIndex: "current_stage", width: 130, render: (value) => value ?? "—" },
-        { title: "状态", dataIndex: "status", width: 110, render: (value) => <Tag color={value === "hired" ? "success" : ["rejected", "withdrawn"].includes(value) ? "default" : "processing"}>{value}</Tag> },
-        {
-          title: "推进",
-          width: 340,
-          render: (_value, row) => canAdmin ? <Space wrap>
-            {row.status === "offer" && <Button type="primary" size="small" loading={saving} onClick={() => openHire(row)}>确认录用</Button>}
-            {(nextStatuses[row.status] ?? []).map((status) =>
-              <Button key={status} size="small" loading={saving} danger={["rejected", "withdrawn"].includes(status)} onClick={() => void changeStatus(row, status)}>{status}</Button>,
-            )}
-          </Space> : null,
-        },
-      ]}
-    />
-
-    <Modal title="新建候选人" open={candidateOpen} okText="保存" confirmLoading={saving} onOk={() => candidateForm.submit()} onCancel={() => setCandidateOpen(false)}>
-      <Form form={candidateForm} layout="vertical" requiredMark={false} onFinish={(values) => void createCandidate(values)}>
-        <Form.Item label="姓名" name="display_name" rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item label="手机" name="mobile"><Input /></Form.Item>
-        <Form.Item label="邮箱" name="email" rules={[{ type: "email" }]}><Input /></Form.Item>
-      </Form>
-    </Modal>
     <Modal title="登记应聘" open={applicationOpen} okText="保存" confirmLoading={saving} onOk={() => applicationForm.submit()} onCancel={() => setApplicationOpen(false)}>
-      <Form form={applicationForm} layout="vertical" requiredMark={false} onFinish={(values) => void createApplication(values)}>
+      {error && <Alert type="error" showIcon title={error}/>}
+      <Form form={applicationForm} layout="vertical" requiredMark={false} onValuesChange={change=>{if("candidate_id" in change)applicationForm.setFieldValue("resume_id",undefined)}} onFinish={(values) => void createApplication(values)}>
         <Form.Item label="候选人" name="candidate_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={candidateOptions} /></Form.Item>
         <Form.Item label="招聘需求" name="recruitment_request_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={requestOptions} /></Form.Item>
+        {registrationCandidate&&<Form.Item label="本次投递简历" name="resume_id" preserve={false} rules={[{required:true,message:"请上传或选择该候选人的简历"}]}><ReceivedResumeField key={registrationCandidate} token={token} candidate={registrationCandidate}/></Form.Item>}
       </Form>
     </Modal>
     <Modal

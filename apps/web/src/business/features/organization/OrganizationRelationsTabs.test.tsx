@@ -1,6 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -47,12 +48,12 @@ function installApiMock() {
     if (path.includes(`/organizations/${organizationId}/revenue-targets`)) {
       return Response.json({
         organization_id: organizationId,
-        year: new Date().getFullYear(),
+        year: Number(businessDate().slice(0, 4)),
         include_descendants: false,
         targets: [{
           id: "50000000-0000-0000-0000-000000000001",
           organization_id: organizationId,
-          year: new Date().getFullYear(),
+          year: Number(businessDate().slice(0, 4)),
           currency_code: "CNY",
           annual_amount: "100.0000",
           months: Array.from({ length: 12 }, (_, index) => ({
@@ -75,6 +76,19 @@ function installApiMock() {
 
 
 describe("OrganizationRelationsTabs", () => {
+  it("maintains HRG only through the department field, not a duplicate BP type", async () => {
+    installApiMock()
+    render(<OrganizationRelationsTabs token="synthetic-token" organizationId={organizationId} effectiveAt="2026-08-09" canAdmin organizations={[]} />)
+    fireEvent.click(await screen.findByRole("tab", { name: "BP服务" }))
+    expect(await screen.findByText(/人力伙伴统一在部门详情的HRG字段维护/)).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByLabelText("BP类型"))
+    expect(screen.getByRole("option", { name: "EBP" })).toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "HRBP" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "HRG" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("tab", { name: "HRG" }))
+    expect(await screen.findByText(/人力伙伴统一为HRG/)).toBeInTheDocument()
+  })
+
   it("sends direct cost center corrections with the concurrency version and no reason", async () => {
     const fetchMock = installApiMock()
     render(<OrganizationRelationsTabs token="synthetic-token" organizationId={organizationId} effectiveAt="2026-08-09" canAdmin organizations={[]} />)

@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -14,7 +16,6 @@ interface LeavePanelProps {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
 
 
 export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
@@ -149,14 +150,14 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
 
   return <div className="lifecycle-panel-stack">
     {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
-    <div className="panel-heading"><div><Typography.Title level={4}>假期规则</Typography.Title><Typography.Text type="secondary">未引用类型可编辑全部字段；已用于请假、余额或发假规则时，仅允许修改名称，余额规则不可改。</Typography.Text></div>{canAdmin && <Button onClick={() => { setEditingType(null); typeForm.resetFields(); setTypeOpen(true) }}>新建假期类型</Button>}</div>
+    <div className="panel-heading"><div><Typography.Title level={4}>假期规则</Typography.Title><Typography.Text type="secondary">未引用类型可编辑全部字段；已用于请假、余额或发假规则时，仅允许修改名称，余额规则不可改。</Typography.Text></div>{canAdmin && <Button type="primary" onClick={() => { setEditingType(null); typeForm.resetFields(); setTypeOpen(true) }}>新建假期类型</Button>}</div>
     <Table size="small" loading={loading} rowKey="id" dataSource={[...leaveTypes]} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无假期类型" /> }} columns={[
       { title: "代码", dataIndex: "code", width: 160 },
       { title: "名称", dataIndex: "name" },
       { title: "单位", dataIndex: "unit", width: 100, render: (value) => value === "day" ? "天" : "小时" },
       { title: "余额规则", width: 180, render: (_value, row) => ({ none: "不跟踪", tracked: "记录，可为负", enforced: "余额不足不批准" }[String(row.rules.balance_mode ?? "none")] ?? "不跟踪") },
       { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{value}</Tag> },
-      { title: "操作", width: 200, render: (_value, row) => canAdmin ? <Space><Button type="link" onClick={() => { setEditingType(row); typeForm.resetFields(); typeForm.setFieldsValue({ ...row, balance_mode: row.rules.balance_mode ?? "none" }); setTypeOpen(true) }}>编辑</Button><Button type="link" onClick={() => openBalanceRule(row)}>设置余额规则</Button></Space> : null },
+      { title: "操作", width: 200, render: (_value, row) => canAdmin ? <Space wrap size={8}><Button type="link" size="small" onClick={() => { setEditingType(row); typeForm.resetFields(); typeForm.setFieldsValue({ ...row, balance_mode: row.rules.balance_mode ?? "none" }); setTypeOpen(true) }}>编辑</Button><Button type="link" size="small" onClick={() => openBalanceRule(row)}>设置余额规则</Button></Space> : null },
     ]} />
 
     <div className="panel-heading"><div><Typography.Title level={4}>请假与销假</Typography.Title><Typography.Text type="secondary">主管理员可直接批准；销假以关联记录呈现并保留原申请。</Typography.Text></div>{canAdmin && <Button type="primary" onClick={() => setRequestOpen(true)}>登记请假</Button>}</div>
@@ -171,9 +172,9 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
       {
         title: "操作",
         width: 240,
-        render: (_value, row) => canAdmin ? <Space wrap>
-          {["draft", "pending_approval", "draft_cancellation"].includes(row.status) && <><Button size="small" type="primary" loading={saving} onClick={() => void changeStatus(row, "approved")}>批准</Button><Button size="small" danger loading={saving} onClick={() => void changeStatus(row, "rejected")}>拒绝</Button></>}
-          {row.status === "approved" && !row.cancellation_of_id && <Button size="small" loading={saving} onClick={() => void requestCancellation(row)}>发起销假</Button>}
+        render: (_value, row) => canAdmin ? <Space wrap size={8}>
+          {["draft", "pending_approval", "draft_cancellation"].includes(row.status) && <><Button size="small" type="link" loading={saving} onClick={() => void changeStatus(row, "approved")}>批准</Button><Button size="small" type="link" danger loading={saving} onClick={() => void changeStatus(row, "rejected")}>拒绝</Button></>}
+          {row.status === "approved" && !row.cancellation_of_id && <Button size="small" type="link" loading={saving} onClick={() => void requestCancellation(row)}>发起销假</Button>}
         </Space> : null,
       },
     ]} />
@@ -220,7 +221,7 @@ export function LeavePanel({ token, canAdmin }: LeavePanelProps) {
       <Form form={requestForm} layout="vertical" requiredMark={false} onFinish={(values) => void createRequest(values)}>
         <Form.Item label="员工劳动关系" name="employment_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={employmentOptions} /></Form.Item>
         <Form.Item label="假期类型" name="leave_type_id" rules={[{ required: true }]}><Select options={typeOptions} /></Form.Item>
-        <Space size="large"><Form.Item label="开始日期" name="start_date" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item><Form.Item label="结束日期" name="end_date" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item></Space>
+        <Space size="large"><Form.Item label="开始日期" name="start_date" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item><Form.Item label="结束日期" name="end_date" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item></Space>
         <Form.Item label="请假数量" name="amount" initialValue={1} rules={[{ required: true }]}><InputNumber min={0.01} precision={2} /></Form.Item>
         <Form.Item label="请假原因" name="reason" rules={[{ required: true }]}><Input.TextArea rows={3} /></Form.Item>
       </Form>

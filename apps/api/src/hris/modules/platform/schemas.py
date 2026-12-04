@@ -19,6 +19,17 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+class InitialPasswordChange(BaseModel):
+    new_password: str = Field(min_length=12, max_length=200)
+
+    @field_validator("new_password")
+    @classmethod
+    def no_blank_password(cls, value: str) -> str:
+        if len(value.strip()) < 12:
+            raise ValueError("新密码至少需要 12 位非首尾空格字符")
+        return value
+
+
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -27,6 +38,7 @@ class UserResponse(BaseModel):
     display_name: str
     status: str
     person_id: UUID | None
+    must_change_password: bool = False
     roles: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
 
@@ -58,8 +70,9 @@ class RoleListResponse(BaseModel):
 
 
 class UserAdminCreate(BaseModel):
+    employee_number: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
     username: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
-    display_name: str = Field(min_length=1, max_length=200)
+    display_name: str | None = Field(default=None, min_length=1, max_length=200)
     password: str = Field(min_length=12, max_length=200)
     role_codes: list[str] = Field(min_length=1, max_length=20)
     reason: str = Field(min_length=1, max_length=500)
@@ -71,11 +84,19 @@ class UserAdminCreate(BaseModel):
 
     @field_validator("display_name", "reason")
     @classmethod
-    def strip_required_text(cls, value: str) -> str:
+    def strip_required_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip()
         if not normalized:
             raise ValueError("value must not be blank")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_name_source(self) -> "UserAdminCreate":
+        if self.employee_number is None and self.display_name is None:
+            raise ValueError("未绑定员工的账号必须填写显示名称")
+        return self
 
     @field_validator("role_codes")
     @classmethod
@@ -87,6 +108,7 @@ class UserAdminCreate(BaseModel):
 
 
 class UserAdminUpdate(BaseModel):
+    employee_number: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
     role_codes: list[str] | None = Field(default=None, min_length=1, max_length=20)
     status: str | None = Field(default=None, pattern=r"^(active|inactive)$")
@@ -120,6 +142,7 @@ class UserAdminUpdate(BaseModel):
 
 
 class UserAdminResponse(BaseModel):
+    employee_number: str | None = None
     id: UUID
     username: str
     display_name: str

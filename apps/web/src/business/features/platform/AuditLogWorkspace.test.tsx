@@ -51,12 +51,7 @@ const actorItems = [
 ]
 
 
-function localDateTime(value: string): string {
-  const parsed = new Date(value)
-  const pad = (part: number): string => String(part).padStart(2, "0")
-  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} `
-    + `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`
-}
+
 
 
 function listRequests(fetchMock: ReturnType<typeof vi.fn>): URL[] {
@@ -136,7 +131,7 @@ describe("AuditLogWorkspace", () => {
     expect(screen.getByText("user.delete")).toBeInTheDocument()
     expect(screen.getByText("trace-0001")).toBeInTheDocument()
     expect(screen.getByText("调整账号角色")).toBeInTheDocument()
-    expect(screen.getByText(localDateTime("2026-03-05T02:15:00Z"))).toBeInTheDocument()
+    expect(screen.getByText("2026-03-05 10:15:00")).toBeInTheDocument()
 
     // 操作人姓名为空时回退到 actor_id。
     expect(screen.getByText("10000000-0000-0000-0000-000000000009")).toBeInTheDocument()
@@ -193,10 +188,10 @@ describe("AuditLogWorkspace", () => {
     expect(request.searchParams.get("actor_id")).toBe("10000000-0000-0000-0000-000000000010")
     const now = new Date()
     expect(request.searchParams.get("occurred_from")).toBe(
-      new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).toISOString(),
+      new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1, -8)).toISOString(),
     )
     expect(request.searchParams.get("occurred_to")).toBe(
-      new Date(now.getFullYear(), now.getMonth(), 5, 23, 59, 59, 999).toISOString(),
+      `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-05T23:59:59.999999+08:00`,
     )
     expect(request.searchParams.get("page")).toBe("1")
     expect(request.searchParams.get("page_size")).toBe("20")

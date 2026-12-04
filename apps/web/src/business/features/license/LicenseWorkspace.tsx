@@ -1,3 +1,4 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
@@ -243,7 +244,7 @@ export function LicenseWorkspace({ token, onLicenseChanged }: LicenseWorkspacePr
         >
           <Input.TextArea rows={4} placeholder="coreHR.<header>.<payload>.<signature>" />
         </Form.Item>
-        <Space>
+        <Space wrap size={8}>
           <Button type="primary" htmlType="submit" loading={activating}>激活授权</Button>
         </Space>
       </Form>

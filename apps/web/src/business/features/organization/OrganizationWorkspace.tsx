@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
 import { OrganizationExcelImport } from "./OrganizationExcelImport"
 import {
@@ -48,6 +49,8 @@ interface OrganizationOption {
   readonly code: string
   readonly organizationTypeCode: string
   readonly parentName: string | null
+  readonly leaderNames: readonly string[]
+  readonly hrgNames: readonly string[]
   readonly status: string
 }
 
@@ -63,6 +66,8 @@ function flattenTree(
       code: node.code,
       organizationTypeCode: node.organization_type_code,
       parentName,
+      leaderNames: node.leader_names ?? [],
+      hrgNames: node.hrg_names ?? [],
       status: node.status,
     },
     ...flattenTree(node.children, node.name),
@@ -284,13 +289,13 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
           </Typography.Paragraph>
         </div>
         {canAdmin && (
-          <Space wrap>
+          <Space wrap size={8}>
             <OrganizationExcelImport token={token} onDone={() => void loadBase()} />
-            <Button type="primary" onClick={() => setEditorMode("create")}>新建部门</Button>
             <Button
               disabled={activeView !== "tree" || detailLoading || !detail || detail.id !== selectedId}
               onClick={() => setEditorMode("version")}
             >添加变更</Button>
+            <Button type="primary" onClick={() => setEditorMode("create")}>新建部门</Button>
           </Space>
         )}
       </div>
@@ -337,6 +342,7 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                   </div>
                   <Table<OrganizationOption>
                     rowKey="id"
+                    scroll={{ x: 1460 }}
                     dataSource={filteredOrganizations}
                     locale={{ emptyText: <Empty description="没有符合条件的部门" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
                     pagination={{
@@ -354,6 +360,9 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                         render: (value) => typeNames.get(value) ?? value,
                       },
                       { title: "上级部门", dataIndex: "parentName", width: 220, render: (value) => value ?? "—" },
+                      // ORG-CONTACTS-20261201: 用户更正此处HRBP即HRG，复用部门HRG关联，不读取BP服务关系。
+                      { title: "部门负责人", dataIndex: "leaderNames", width: 210, render: (names: readonly string[]) => names.join("、") || "—" },
+                      { title: "HRG", dataIndex: "hrgNames", width: 210, render: (names: readonly string[]) => names.join("、") || "—" },
                       {
                         title: "状态",
                         dataIndex: "status",
@@ -366,13 +375,14 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                         fixed: "right",
                         width: 190,
                         render: (_, item) => (
-                          <Space size={0}>
+                          <Space wrap size={8}>
                             {/* Requirement: 2026-11-18 — 查看详情改为当前页侧窗，沿用当前会话且保留列表筛选上下文。 */}
                             <Button
                               type="link"
+                              size="small"
                               onClick={() => setViewingDetail({ id: item.id, effectiveAt })}
                             >查看</Button>
-                            <Button type="link" onClick={() => {
+                            <Button type="link" size="small" onClick={() => {
                               selectOrganization(item.id)
                               setActiveView("tree")
                             }}>树中定位</Button>
@@ -457,7 +467,7 @@ export function OrganizationWorkspace({ token, canAdmin }: OrganizationWorkspace
                                   </div>
                                   {canAdmin && event.expected_version + 1 === detailExpectedVersion && (
                                     <Popconfirm title="确认取消这条未来变更？" onConfirm={() => void cancelEvent(event.id)}>
-                                      <Button type="link" danger loading={saving}>取消</Button>
+                                      <Button type="link" size="small" danger loading={saving}>取消</Button>
                                     </Popconfirm>
                                   )}
                                 </li>

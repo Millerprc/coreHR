@@ -1,16 +1,17 @@
 # Copyright (c) 2026 coreHR 项目贡献者
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from hris.core.database import get_db
-from hris.core.config import get_settings
+from hris.core.business_calendar import business_date
 from hris.modules.platform.dependencies import require_permission, require_permissions
 from hris.modules.platform.models import UserAccount
 from hris.modules.workforce.extended_schemas import (
@@ -32,6 +33,9 @@ from hris.modules.workforce.extended_schemas import (
     HeadcountResultResponse,
     HeadcountSnapshotBatchResponse,
     HeadcountSnapshotGenerate,
+    SnapshotHistoryBatch,
+    SnapshotHistoryPage,
+    SnapshotHistoryLinePage,
     JobCreate,
     JobEdit,
     JobImportRequest,
@@ -43,6 +47,8 @@ from hris.modules.workforce.extended_schemas import (
     JobResponse,
     JobVersionCreate,
     LegalEntityCreate,
+    LegalEntityEdit,
+    LegalEntityStatusChange,
     LegalEntityResponse,
     OccupancyRuleCreate,
     OccupancyRuleResponse,
@@ -53,13 +59,17 @@ from hris.modules.workforce.extended_schemas import (
     PersonUpdate,
 )
 from hris.modules.workforce.extended_service import ExtendedWorkforceService
+from hris.modules.workforce.legal_entity_service import edit_legal_entity, change_legal_entity_status
 from hris.modules.workforce.models import (
     HeadcountFreeze,
     HeadcountPlan,
+    JobDimension,
     LegalEntity,
     OccupancyRule,
 )
 from hris.modules.workforce.person_corrections_service import PersonCorrectionService
+from hris.modules.workforce.person_list_service import summarize_person_page
+from hris.modules.workforce.assignment_work_locations import LocationWrite, panel as locations_panel, set_location
 
 
 router = APIRouter(prefix="/api/v1/workforce", tags=["phase-1-workforce-admin"])
@@ -89,11 +99,30 @@ def service(db: AsyncSession, user: UserAccount, request: Request) -> ExtendedWo
     )
 
 
-def business_date() -> date:
-    return datetime.now(ZoneInfo(get_settings().business_timezone)).date()
-
-
 # WFC-POSITION-R20261118: preview and commit use identical validation, one atomic batch.
+# EXCEL-OPTIONS-20261201: download live options; parsing is read-only and preserves JSON import validation.
+@router.get("/position-excel/template")
+async def position_excel_template(db: DbSession, user: AdminUser, kind: str,
+                                  dimension_type: str | None = None, effective_at: date | None = None) -> Response:
+    from hris.modules.workforce.position_excel import template_options, template_bytes
+    rows = await template_options(db, effective_at or business_date())
+    content = await run_in_threadpool(template_bytes, kind, dimension_type, rows)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="position-template.xlsx"', "Cache-Control": "no-store"})
+
+
+@router.post("/position-excel/parse")
+async def parse_position_excel(request: Request, user: AdminUser) -> dict[str, str]:
+    from hris.modules.workforce.position_excel import xlsx_to_csv
+    from hris.modules.workforce.organization_excel_codec import invalid
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 2 * 1024 * 1024:
+            raise invalid("文件不能超过2MiB")
+        content.extend(chunk)
+    return {"csv": await run_in_threadpool(xlsx_to_csv, bytes(content))}
+
+
 @router.post("/job-dimensions/import")
 async def import_job_dimensions(payload: JobImportRequest, request: Request, db: DbSession, user: AdminUser) -> dict:
     return await service(db, user, request).import_job_rows(payload.rows, dimensions=True, dry_run=payload.dry_run)
@@ -121,6 +150,20 @@ async def create_legal_entity(
     return LegalEntityResponse.model_validate(
         await service(db, user, request).create_legal_entity(payload)
     )
+
+
+@router.patch("/legal-entities/{entity_id}", response_model=LegalEntityResponse)
+async def update_legal_entity(entity_id: UUID, payload: LegalEntityEdit, request: Request,
+                              db: DbSession, user: AdminUser) -> LegalEntityResponse:
+    return LegalEntityResponse.model_validate(await edit_legal_entity(
+        db, entity_id, payload, actor_id=user.id, trace_id=str(request.state.trace_id)))
+
+
+@router.post("/legal-entities/{entity_id}/status", response_model=LegalEntityResponse)
+async def set_legal_entity_status(entity_id: UUID, payload: LegalEntityStatusChange, request: Request,
+                                  db: DbSession, user: AdminUser) -> LegalEntityResponse:
+    return LegalEntityResponse.model_validate(await change_legal_entity_status(
+        db, entity_id, payload.status, actor_id=user.id, trace_id=str(request.state.trace_id)))
 
 
 @router.get("/legal-entities", response_model=PageResponse)
@@ -266,7 +309,7 @@ async def list_persons(
         offset=offset,
     )
     return PageResponse(
-        items=[PersonResponse.model_validate(item).model_dump() for item in items],
+        items=[item.model_dump() for item in await summarize_person_page(db, items, business_date())],
         total=total,
         limit=limit,
         offset=offset,
@@ -304,6 +347,9 @@ async def get_person_archive(
         merged = registered.model_dump()
         merged.update(overrides)
         effective = PersonResponse.model_validate(merged)
+    # EMP-IMPORT-20261130: resolve imported grade codes in one query, without lazy loads.
+    dimension_ids = {value for item in assignments for value in (item.level_id, item.grade_id) if value}
+    codes = dict((await db.execute(select(JobDimension.id, JobDimension.code).where(JobDimension.id.in_(dimension_ids)))).all()) if dimension_ids else {}
     return PersonArchiveResponse(
         person=effective,
         registered_person=registered,
@@ -313,7 +359,7 @@ async def get_person_archive(
             for item in legal_entity_relations
         ],
         assignments=[
-            EmploymentAssignmentResponse.model_validate(item) for item in assignments
+            EmploymentAssignmentResponse.model_validate(item).model_copy(update={"level_code": codes.get(item.level_id), "grade_code": codes.get(item.grade_id)}) for item in assignments
         ],
         agreements=[
             AgreementRelationshipResponse.model_validate(item) for item in agreements
@@ -324,6 +370,16 @@ async def get_person_archive(
         ],
         effective_at=query_date,
     )
+
+
+@router.get("/persons/{person_id}/assignment-work-locations")
+async def assignment_locations(person_id: UUID, db: DbSession, user: PersonViewer, effective_at: date | None = None):
+    return await locations_panel(db, person_id, effective_at or business_date())
+
+
+@router.put("/persons/{person_id}/assignment-work-locations", status_code=204)
+async def save_assignment_location(person_id: UUID, payload: LocationWrite, request: Request, db: DbSession, user: AdminUser):
+    await set_location(db, service(db,user,request), person_id, payload)
 
 
 @router.patch("/persons/{person_id}", response_model=PersonResponse)
@@ -551,6 +607,29 @@ async def generate_headcount_snapshot(
     )
 
 
+@router.get("/headcount-snapshots", response_model=SnapshotHistoryPage)
+async def headcount_snapshot_history(
+    request: Request, db: DbSession, user: AdminUser, period_month: date,
+    limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+) -> SnapshotHistoryPage:
+    rows, total = await service(db, user, request).snapshot_history(period_month, limit, offset)
+    return SnapshotHistoryPage(items=[
+        SnapshotHistoryBatch(**HeadcountSnapshotBatchResponse.model_validate(batch).model_dump(),
+                             created_at=batch.created_at, row_count=count)
+        for batch, count in rows
+    ], total=total, limit=limit, offset=offset)
+
+
+@router.get("/headcount-snapshots/{batch_id}/lines", response_model=SnapshotHistoryLinePage)
+async def headcount_snapshot_lines(
+    batch_id: UUID, request: Request, db: DbSession, user: AdminUser,
+    organization_id: UUID | None = None, job_id: UUID | None = None,
+    limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+) -> SnapshotHistoryLinePage:
+    rows, total = await service(db, user, request).snapshot_lines(batch_id, organization_id, job_id, limit, offset)
+    return SnapshotHistoryLinePage(items=rows, total=total, limit=limit, offset=offset)
+
+
 @router.get("/headcount-results", response_model=HeadcountResultResponse)
 async def get_headcount_results(
     request: Request,
@@ -561,7 +640,7 @@ async def get_headcount_results(
     organization_id: UUID | None = Query(default=None),
     job_id: UUID | None = Query(default=None),
 ) -> HeadcountResultResponse:
-    query_date = as_of or date.today()
+    query_date = as_of or business_date()
     items = await service(db, user, request).headcount_results(
         period_month=period_month,
         as_of=query_date,

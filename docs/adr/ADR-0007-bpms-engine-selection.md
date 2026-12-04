@@ -5,6 +5,8 @@
 > 决策人：Miller（P-09 已拍板：选方案 A）、Mavis
 > 关联任务：待确认清单 P-09；BPMS P0 批次（动作枚举扩展 / 实例状态机 / 任务状态机 / 流转历史表 / 节点停留统计 / 调度器 / 通知出口）
 
+> 阅读提示（2026-12-03）：下表是选型当日的问题清单，不是当前缺口。现在的表单、流程画布及节点权限见[流程中心操作指南](../requirements/BPMS/BPMS-20261201-operation-guide.md)；公开壳与商业运行时边界见[当前运行架构](../architecture/product-architecture.md)。
+
 ## 背景
 
 coreHR 已经在 `apps/api/src/hris/modules/workflow/` 有一套**手写流程引擎**在生产使用，不是空白：模块共 9 个文件，其中 `extended_service.py` 达 92626 B、`models.py` 8275 B，持久化在 `workflow_instances` / `workflow_tasks` 两张表上。

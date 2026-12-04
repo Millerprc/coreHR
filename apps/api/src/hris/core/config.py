@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://127.0.0.1:63800/0"
     business_timezone: str = "Asia/Shanghai"
+    # ATS 候选人演示独立于内部账号；不提供默认凭据，生产环境不使用本登录方式。
+    ats_demo_enabled: bool = Field(False, validation_alias="COREHR_ATS_DEMO_ENABLED")
+    ats_demo_accounts: dict[str, str] = Field(default_factory=dict, repr=False, validation_alias="COREHR_ATS_DEMO_ACCOUNTS")
+    ats_demo_emails: dict[str, str] = Field(default_factory=dict, repr=False, validation_alias="COREHR_ATS_DEMO_EMAILS")
     personnel_encryption_keys: dict[str, str] = Field(
         default_factory=dict,
         validation_alias="COREHR_PERSONNEL_ENCRYPTION_KEYS",

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import ValidationError
 
 from hris.core.errors import ApiError
+from hris.modules.workforce.legal_entity_service import lock_legal_entities, ensure_legal_entity_available
 from hris.core.config import get_settings
 from hris.core.personnel_security import mask_text
 from hris.core.search import like_pattern
@@ -110,6 +111,7 @@ class ExtendedWorkforceService:
         )
 
     async def create_legal_entity(self, payload: LegalEntityCreate) -> LegalEntity:
+        await lock_legal_entities(self._session, exclusive=True)
         await self._ensure_unique(
             LegalEntity,
             LegalEntity.code,
@@ -517,6 +519,12 @@ class ExtendedWorkforceService:
             raise ApiError(status_code=422, code="JOB_TAXONOMY_PARENT_INVALID", message="职位族→职位类→职位子类必须逐级关联；职务独立维护")
 
     async def _check_dimension_references(self, dimension: JobDimension, at: date) -> None:
+        # EMP-IMPORT-20261130: selected employee grades remain references even when
+        # the job range changes; date.min also protects historical code identity.
+        assignment = await self._session.scalar(select(EmploymentAssignment.id).where(
+            or_(EmploymentAssignment.level_id == dimension.id, EmploymentAssignment.grade_id == dimension.id),
+            or_(EmploymentAssignment.effective_to.is_(None), EmploymentAssignment.effective_to >= at),
+        ).limit(1))
         children = await self._session.scalar(select(JobDimensionVersion.id).where(
             JobDimensionVersion.parent_dimension_id == dimension.id,
             or_(JobDimensionVersion.status == "active", at == date.min),
@@ -526,7 +534,7 @@ class ExtendedWorkforceService:
             or_(JobCatalogVersion.status == "active", at == date.min),
             or_(JobCatalogVersion.effective_to.is_(None), JobCatalogVersion.effective_to >= at),
         ))).all()
-        referenced = bool(children)
+        referenced = bool(children or assignment)
         for version in versions:
             if dimension.id in (version.level_dimension_id, version.grade_dimension_id, version.class_dimension_id,
                                  version.sequence_dimension_id, version.duty_dimension_id, version.subclass_dimension_id):
@@ -543,7 +551,7 @@ class ExtendedWorkforceService:
                     if all(rank is not None for rank in ranks) and ranks[0] <= ranks[1] <= ranks[2]:
                         referenced = True
         if referenced:
-            raise ApiError(status_code=409, code="JOB_DIMENSION_REFERENCED", message="基础资料仍被当前或未来职位/下级分类引用")
+            raise ApiError(status_code=409, code="JOB_DIMENSION_REFERENCED", message="基础资料仍被职位、员工任职或下级分类引用")
 
     async def ensure_grade_rank_available(self, rank: int, at: date) -> None:
         # WFC-POSITION-R20261118: inserting/moving a grade must not redefine an already used interval.
@@ -1157,6 +1165,7 @@ class ExtendedWorkforceService:
         if person.employee_number is None:
             person.employee_number = await self._allocate_employee_number()
 
+        await lock_legal_entities(self._session)
         legal_ids = {
             payload.contract_legal_entity_id,
             payload.payroll_legal_entity_id or payload.contract_legal_entity_id,
@@ -1168,6 +1177,8 @@ class ExtendedWorkforceService:
         )
         if legal_count != len(legal_ids):
             raise ApiError(status_code=422, code="LEGAL_ENTITY_NOT_FOUND", message="四类主体中存在无效法人")
+        for legal_id in legal_ids:
+            await ensure_legal_entity_available(self._session, legal_id, payload.planned_start_date)
 
         overlap_filters = [
             Employment.person_id == payload.person_id,
@@ -1267,8 +1278,10 @@ class ExtendedWorkforceService:
         employment = await self._session.get(Employment, employment_id, with_for_update=True)
         if employment is None:
             raise ApiError(status_code=404, code="EMPLOYMENT_NOT_FOUND", message="劳动关系不存在")
+        await lock_legal_entities(self._session)
         if await self._session.get(LegalEntity, payload.legal_entity_id) is None:
             raise ApiError(status_code=422, code="LEGAL_ENTITY_NOT_FOUND", message="法人主体不存在")
+        await ensure_legal_entity_available(self._session, payload.legal_entity_id, payload.effective_from)
         current = await self._session.scalar(
             select(EmploymentLegalEntityRelation)
             .where(
@@ -1387,6 +1400,9 @@ class ExtendedWorkforceService:
         self,
         payload: AgreementRelationshipCreate,
     ) -> AgreementRelationship:
+        await lock_legal_entities(self._session)
+        if payload.legal_entity_id is not None:
+            await ensure_legal_entity_available(self._session, payload.legal_entity_id, payload.effective_from)
         if await self._session.get(Person, payload.person_id) is None:
             raise ApiError(status_code=404, code="PERSON_NOT_FOUND", message="人员不存在")
         if (
@@ -1865,6 +1881,42 @@ class ExtendedWorkforceService:
             },
         )
         return batch
+
+    async def snapshot_history(self, period_month: date, limit: int, offset: int):
+        if period_month.day != 1:
+            raise ApiError(status_code=422, code="INVALID_PERIOD_MONTH", message="月份请使用当月第一天")
+        filters = (SnapshotBatch.period_month == period_month, SnapshotBatch.snapshot_type.in_(("month_start", "month_end")))
+        total = await self._session.scalar(select(func.count(SnapshotBatch.id)).where(*filters))
+        # 历史批次包括没有编制行的空快照；行数不依赖当前编制表。
+        line_count = select(func.count(HeadcountSnapshot.id)).where(
+            HeadcountSnapshot.batch_id == SnapshotBatch.id).scalar_subquery()
+        rows = await self._session.execute(select(SnapshotBatch, line_count).where(*filters).order_by(
+            SnapshotBatch.boundary_at.desc(), SnapshotBatch.version.desc(), SnapshotBatch.id
+        ).offset(offset).limit(limit))
+        return rows.all(), total
+
+    async def snapshot_lines(self, batch_id: UUID, organization_id: UUID | None, job_id: UUID | None,
+                             limit: int, offset: int):
+        batch = await self._session.get(SnapshotBatch, batch_id)
+        if batch is None or batch.snapshot_type not in ("month_start", "month_end"):
+            raise ApiError(status_code=404, code="SNAPSHOT_NOT_FOUND", message="编制快照不存在")
+        filters = [HeadcountSnapshot.batch_id == batch_id]
+        if organization_id is not None:
+            filters.append(HeadcountSnapshot.organization_id == organization_id)
+        if job_id is not None:
+            filters.append(HeadcountSnapshot.job_id == job_id)
+        total = await self._session.scalar(select(func.count(HeadcountSnapshot.id)).where(*filters))
+        # 快照指向特定计划版本；历史关联缺失时展示空值，不拿当前编制数补写。
+        rows = await self._session.execute(select(
+            HeadcountSnapshot.id, Organization.code.label("organization_code"), JobCatalog.code.label("job_code"),
+            HeadcountPlan.planned_count, HeadcountPlan.version.label("plan_version"), HeadcountSnapshot.person_count,
+        ).select_from(HeadcountSnapshot)
+          .join(Organization, Organization.id == HeadcountSnapshot.organization_id)
+          .join(JobCatalog, JobCatalog.id == HeadcountSnapshot.job_id)
+          .outerjoin(HeadcountPlan, HeadcountPlan.id == HeadcountSnapshot.headcount_plan_id)
+          .where(*filters).order_by(Organization.code, JobCatalog.code, HeadcountSnapshot.id)
+          .offset(offset).limit(limit))
+        return rows.mappings().all(), total
 
     async def headcount_results(
         self,

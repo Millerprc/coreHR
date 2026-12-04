@@ -1,6 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessTimestamp, businessLocalToUtc } from "../../../shared/businessDate"
 import { Button, DatePicker, Input, Select, Tag, Tooltip, Typography } from "antd"
 import type { TableColumnsType } from "antd"
 import type { Dayjs } from "dayjs"
@@ -46,19 +47,16 @@ const EMPTY_DRAFT: AuditFilterDraft = {
 
 function formatLocalDateTime(value: string): string {
   if (!value) return "—"
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return value
-  const pad = (part: number): string => String(part).padStart(2, "0")
-  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} `
-    + `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`
+  return businessTimestamp(value)
 }
 
 
 function toFilters(draft: AuditFilterDraft): AuditLogFilters {
   const [start, end] = draft.range ?? []
   return {
-    occurredFrom: start ? start.startOf("day").toISOString() : undefined,
-    occurredTo: end ? end.endOf("day").toISOString() : undefined,
+    occurredFrom: start ? businessLocalToUtc(start.format("YYYY-MM-DD") + "T00:00:00.000") : undefined,
+    // 服务端使用 <= 且数据库精确到微秒，不能经 JS Date 截短当日最后一毫秒。
+    occurredTo: end ? end.format("YYYY-MM-DD") + "T23:59:59.999999+08:00" : undefined,
     actorId: draft.actorId ?? undefined,
     action: draft.action ?? undefined,
     objectType: draft.objectType.trim() || undefined,

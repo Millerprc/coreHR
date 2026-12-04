@@ -1,6 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -15,9 +16,7 @@ const dottedRelationId = "41000000-0000-0000-0000-000000000002"
 
 
 function today(): string {
-  const now = new Date()
-  const offset = now.getTimezoneOffset() * 60_000
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  return businessDate()
 }
 
 
@@ -29,6 +28,7 @@ function relationPayload(overrides: Record<string, unknown> = {}) {
     subordinate_person_id: subordinateId,
     subordinate_name: "李下属",
     relation_type: "direct",
+    status: "active",
     effective_from: today(),
     effective_to: null,
     ...overrides,
@@ -79,6 +79,24 @@ function reportingFetchMock(relations: readonly unknown[] = [relationPayload()])
 
 
 describe("ReportingWorkspace", () => {
+  it("REPORTING-IMPORT-20261201 loads every graph page at today's effective date", async () => {
+    const mock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost")
+      if (url.pathname.endsWith("/persons")) return Response.json(personsPayload())
+      if (url.searchParams.get("page_size") !== "200") return Response.json({ items: [], total: 0 })
+      expect(url.searchParams.get("effective_at")).toBe(today())
+      const last = url.searchParams.get("page") === "2"
+      return Response.json({ items: [relationPayload(last ? {
+        id: dottedRelationId, subordinate_person_id: dottedSubordinateId, subordinate_name: "第二页人员",
+      } : {})], total: 201, page: last ? 2 : 1, page_size: 200 })
+    })
+    vi.stubGlobal("fetch", mock)
+    render(<ReportingWorkspace token="synthetic-token" canAdmin />)
+    fireEvent.click(screen.getByRole("tab", { name: "关系图" }))
+    expect(await screen.findByText("第二页人员")).toBeInTheDocument()
+    expect(mock.mock.calls.some(([url]) => String(url).includes("page=2"))).toBe(true)
+  })
+
   beforeEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -118,7 +136,7 @@ describe("ReportingWorkspace", () => {
     expect(within(table).getAllByText("长期有效")).toHaveLength(2)
   })
 
-  it("按画板把关系类型渲染为带描边的整块标签，并给出三项筛选与查询重置", async () => {
+  it("展示关系类型标签及状态、时点、上级和下级筛选", async () => {
     reportingFetchMock([
       relationPayload(),
       relationPayload({
@@ -140,8 +158,8 @@ describe("ReportingWorkspace", () => {
     expect(dottedTag).toHaveClass("ant-tag")
     expect(dottedTag).toHaveClass("ant-tag-outlined")
 
-    // 筛选区三项：生效日期、上级、下级，右侧是重置与查询。
-    expect(screen.getByLabelText("按生效日期筛选")).toBeInTheDocument()
+    expect(screen.getByLabelText("按状态筛选")).toBeInTheDocument()
+    expect(screen.getByLabelText("按时点日期筛选")).toBeInTheDocument()
     expect(screen.getByLabelText("按上级筛选")).toBeInTheDocument()
     expect(screen.getByLabelText("按下级筛选")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /重\s*置/ })).toBeInTheDocument()
@@ -149,6 +167,34 @@ describe("ReportingWorkspace", () => {
 
     // 列表计数行与分页器总数一致（两处都出现同一个总数）。
     expect(screen.getAllByText("共 2 条汇报关系")).toHaveLength(2)
+  })
+
+  it("默认查询生效中，提交后可单查已结束，重置回生效中", async () => {
+    const fetchMock = reportingFetchMock()
+    fetchMock.mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://localhost")
+      if (url.pathname.endsWith("/persons")) return Response.json(personsPayload())
+      const status = url.searchParams.get("status")
+      const row = relationPayload(status === "ended"
+        ? { status, effective_to: "2025-01-02", effective_from: "2024-12-01" }
+        : {})
+      return Response.json({ items: [row], total: 1, page: 1, page_size: 20 })
+    })
+    render(<ReportingWorkspace token="synthetic-token" canAdmin />)
+    const table = await screen.findByRole("table")
+    expect(await within(table).findByText("生效中")).toBeInTheDocument()
+    const statuses = () => fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost"))
+      .filter(url => url.pathname.endsWith("/reporting-relations")).map(url => url.searchParams.get("status"))
+    expect(statuses().at(-1)).toBe("active")
+    const dropdown = await openPersonDropdown(document.body, "按状态筛选")
+    fireEvent.click(within(dropdown).getByText("已结束"))
+    expect(statuses()).not.toContain("ended")
+    fireEvent.click(screen.getByRole("button", { name: /查\s*询/ }))
+    expect(await within(table).findByText("已结束")).toBeInTheDocument()
+    expect(within(table).getByRole("button", { name: "结束" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: /重\s*置/ }))
+    expect(await within(table).findByText("生效中")).toBeInTheDocument()
+    expect(statuses().at(-1)).toBe("active")
   })
 
   it("switches to the reporting graph tab and renders the reporting tree", async () => {
@@ -169,11 +215,25 @@ describe("ReportingWorkspace", () => {
     fireEvent.click(graphTab)
 
     expect(graphTab).toHaveAttribute("aria-selected", "true")
-    const tree = await screen.findByRole("tree")
+    const tree = await screen.findByRole("region", { name: "汇报关系卡片图" })
     expect(within(tree).getByText("王经理")).toBeInTheDocument()
     expect(within(tree).getByText("李下属")).toBeInTheDocument()
     expect(within(tree).getByText("直属")).toBeInTheDocument()
     expect(within(tree).getByText("虚线")).toBeInTheDocument()
+  })
+
+  it.each([401, 403])("REPORTING-GRAPH-A-20261201 clears loaded cards when graph refresh returns %s", async (status) => {
+    const fetchMock = reportingFetchMock()
+    render(<ReportingWorkspace token="synthetic-token" canAdmin />)
+    await screen.findByRole("table")
+    fireEvent.click(screen.getByRole("tab", { name: "关系图" }))
+    expect(await screen.findByRole("region", { name: "汇报关系卡片图" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("tab", { name: "关系管理" }))
+    fetchMock.mockImplementation(async () => Response.json({ detail: "无权限" }, { status }))
+    fireEvent.click(screen.getByRole("tab", { name: "关系图" }))
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "关系图" })).not.toBeInTheDocument())
+    expect(screen.queryByRole("region", { name: "汇报关系卡片图" })).not.toBeInTheDocument()
+    expect(screen.queryByText("王经理")).not.toBeInTheDocument()
   })
 
   it("shows empty states for both the relation list and the graph", async () => {
@@ -194,6 +254,7 @@ describe("ReportingWorkspace", () => {
 
     await screen.findByText("汇报关系", { selector: "h2" })
     expect(screen.getByRole("button", { name: "新增关系" })).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "导入汇报关系" })).not.toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "结束" })).toBeDisabled()
     expect(screen.getByText("当前账号为只读权限，不能新增或结束汇报关系。")).toBeInTheDocument()
   })

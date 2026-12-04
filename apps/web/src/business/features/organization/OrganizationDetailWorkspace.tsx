@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
 import {
   Alert,
@@ -226,7 +227,9 @@ export function OrganizationDetailWorkspace({
       const fields = { name: values.name, organization_type_id: values.organization_type_id,
         parent_organization_id: values.parent_organization_id ?? null,
         country_code: values.country_code || null,
-        legal_entity_ids: values.legal_entity_ids ?? [], leader_person_ids: values.leader_person_ids ?? [],
+        legal_entity_ids: values.legal_entity_ids ?? [],
+        // ORG-CONTACTS-20261201: 未修改负责人时保留目标日期已有计划；明确清空才提交空数组。
+        ...(editor.mode === "change" && values.__leaderTouched !== true ? {} : { leader_person_ids: values.leader_person_ids ?? [] }),
         ...(editor.mode === "change" && unchangedHrg ? {} : { hrg_person_ids: values.hrg_person_ids ?? [] }),
         command: cmd,
       }
@@ -288,7 +291,7 @@ export function OrganizationDetailWorkspace({
           </Space>
         </div>
         {canAdmin && !editor && (
-          <Space wrap>
+          <Space wrap size={8}>
             {viewingCurrent && <Button disabled={saving} onClick={() => void openEditor("edit")}>编辑</Button>}
             <Button disabled={saving} onClick={() => void openEditor("change")}>添加变更</Button>
             <Button
@@ -381,9 +384,9 @@ export function OrganizationDetailWorkspace({
                     key: "action",
                     width: 100,
                     render: (_, event) => canAdmin && event.status === "planned" && event.effective_date > localDate() && event.event_type === "VERSION_CHANGE" ? (
-                      <Space>
-                        <Button type="link" disabled={saving} onClick={() => void openEditor("future", event)}>编辑</Button>
-                        <Button type="link" danger disabled={saving} onClick={() => void openEditor("cancel", event)}>撤销</Button>
+                      <Space wrap size={8}>
+                        <Button type="link" size="small" disabled={saving} onClick={() => void openEditor("future", event)}>编辑</Button>
+                        <Button type="link" size="small" danger disabled={saving} onClick={() => void openEditor("cancel", event)}>撤销</Button>
                       </Space>
                     ) : "—",
                   },

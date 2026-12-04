@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 import {
   Alert,
   Button,
@@ -22,7 +23,7 @@ import type {
   PositionVersionPayload,
 } from "./position-api"
 import { allDimensions, nextDate, today, validateRanges } from "./position-data"
-import { downloadCsv, PositionDataImport } from "./PositionDataImport"
+import { downloadPositionExcel, PositionDataImport } from "./PositionDataImport"
 
 // Requirement: WFC-POSITION-R20261118 — 职位组合引用，序列即职位类，详情和版本表单共用抽屉。
 export function PositionWorkspace({
@@ -265,7 +266,7 @@ export function PositionWorkspace({
       }
     >
       {confirmContext}
-      <Space wrap>
+      <Space wrap size={8}>
         <label>
           按日期查看
           <Input
@@ -285,14 +286,12 @@ export function PositionWorkspace({
           onChange={(e) => setSearch(e.target.value)}
         />
         <Button
+          disabled={!canAdmin}
           onClick={() =>
-            downloadCsv(
-              "职位导入模板.csv",
-              "code,name,duty_code,subclass_code,grade_ranges,status,effective_from,change_reason,notes\r\n",
-            )
+            void downloadPositionExcel(token, "jobs", date).catch(e => setError(e instanceof Error ? e.message : "模板下载失败"))
           }
         >
-          下载模板
+          下载Excel模板
         </Button>
         {canAdmin && (
           <PositionDataImport
@@ -323,6 +322,7 @@ export function PositionWorkspace({
             render: (_, p) => (
               <Button
                 type="link"
+                size="small"
                 onClick={() => {
                   setSelected(p)
                   setOpen(true)
@@ -355,7 +355,7 @@ export function PositionWorkspace({
         onClose={() => leaveEditor(true)}
         extra={
           editing ? (
-            <Space>
+            <Space wrap size={8}>
               <Button disabled={saving} onClick={() => leaveEditor(false)}>
                 取消
               </Button>
@@ -369,9 +369,9 @@ export function PositionWorkspace({
               </Button>
             </Space>
           ) : (
-            <Space>
+            <Space wrap size={8}>
             <Button disabled={!canAdmin || !selected?.edit_token || Boolean(selected?.effective_to && selected.effective_to < today())} onClick={() => edit(selected, true)}>编辑</Button>
-            <Button disabled={!canAdmin} onClick={() => edit(selected)}>
+            <Button type="primary" disabled={!canAdmin} onClick={() => edit(selected)}>
               新增版本
             </Button>
             </Space>
@@ -490,7 +490,7 @@ export function PositionWorkspace({
                 <>
                   <Typography.Title level={5}>职级与职等区间</Typography.Title>
                   {fields.map((field) => (
-                    <Space key={field.key} wrap align="start">
+                    <Space key={field.key} wrap size={8} align="start">
                       <Form.Item
                         name={[field.name, "level_code"]}
                         label="职级"
@@ -521,7 +521,7 @@ export function PositionWorkspace({
                           options={options("GRADE")}
                         />
                       </Form.Item>
-                      <Button onClick={() => remove(field.name)}>
+                      <Button danger onClick={() => remove(field.name)}>
                         移除区间
                       </Button>
                     </Space>

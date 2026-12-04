@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 import { Alert, Button, Input, Modal, Space, Table } from "antd"
 import { useState } from "react"
 
@@ -66,7 +67,7 @@ export function OrganizationExcelImport({ token, onDone }: { token: string; onDo
     <Button onClick={() => { setOpen(true); setFile(null); setResult(null); setError(null) }}>Excel导入</Button>
     <Modal title="部门Excel导入" open={open} width={760} destroyOnHidden
       onCancel={() => { if (!busy) setOpen(false) }}
-      footer={<Space>
+      footer={<Space wrap size={8}>
         <Button disabled={busy} onClick={() => setOpen(false)}>取消</Button>
         <Button disabled={!file || busy} onClick={() => void submit(true)}>校验预览</Button>
         <Button type="primary" loading={busy} disabled={busy || !result || result.errors.length > 0 || !result.total}

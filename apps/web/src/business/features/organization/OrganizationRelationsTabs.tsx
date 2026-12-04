@@ -1,6 +1,8 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
+import { businessDate } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -49,7 +51,6 @@ interface OrganizationRelationsTabsProps {
 }
 
 
-const currentYear = new Date().getFullYear()
 
 
 function optionLabel(item: DirectoryOption): string {
@@ -81,7 +82,7 @@ export function OrganizationRelationsTabs({
   const [allocation, setAllocation] = useState<readonly CostAllocationLine[]>([])
   const [allocationVersion, setAllocationVersion] = useState(1)
   const [revenue, setRevenue] = useState<RevenueAggregation | null>(null)
-  const [year, setYear] = useState(currentYear)
+  const [year, setYear] = useState(Number(businessDate().slice(0, 4)))
   const [includeDescendants, setIncludeDescendants] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -93,7 +94,7 @@ export function OrganizationRelationsTabs({
   const [selectedMembershipId, setSelectedMembershipId] = useState<string | null>(null)
   const [membership, setMembership] = useState<BpMembership | null>(null)
   const [bpPersonId, setBpPersonId] = useState<string | null>(null)
-  const [bpType, setBpType] = useState<BpMembership["bp_type"]>("HRBP")
+  const [bpType, setBpType] = useState<BpMembership["bp_type"]>("EBP")
   const [bpOrganizationIds, setBpOrganizationIds] = useState<readonly string[]>([organizationId])
   const [newCostCenterOpen, setNewCostCenterOpen] = useState(false)
   const [editingCostCenter, setEditingCostCenter] = useState<CostCenter | null>(null)
@@ -287,7 +288,7 @@ export function OrganizationRelationsTabs({
           const person = people.find((item) => item.id === id)
           return person ? optionLabel(person) : id
         }).join("、") || "未设置"}</Typography.Paragraph>
-        <Typography.Paragraph type="secondary">HRG独立于部门负责人，最多三人。请在部门详情中编辑或添加变更；此关联不授予系统权限。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">人力伙伴统一为HRG，独立于部门负责人，最多三人。请在部门详情中编辑或添加变更；此关联不授予系统权限。</Typography.Paragraph>
       </div>,
     },
     {
@@ -295,7 +296,8 @@ export function OrganizationRelationsTabs({
       label: "BP服务",
       children: (
         <div className="relation-panel">
-          <Typography.Paragraph type="secondary">同一人员在同一期间只能属于一种BP类型，但可服务多个组织。</Typography.Paragraph>
+          {/* ORG-HRG-UNIFIED-20261201: HRG复用部门关联，其他专业伙伴保留原入口。 */}
+          <Typography.Paragraph type="secondary">此处维护EBP、TBP、FBP，同一人员在同一期间只能属于一种BP类型，但可服务多个组织。人力伙伴统一在部门详情的HRG字段维护。</Typography.Paragraph>
           <label>
             <span className="field-label">已有BP关系</span>
             <Select
@@ -317,7 +319,8 @@ export function OrganizationRelationsTabs({
                 value={bpType}
                 disabled={!canAdmin || Boolean(membership)}
                 onChange={setBpType}
-                options={["HRBP", "EBP", "TBP", "FBP"].map((value) => ({ label: value, value }))}
+                aria-label="BP类型"
+                options={["EBP", "TBP", "FBP"].map((value) => ({ label: value, value }))}
               />
             </label>
           </div>
@@ -327,7 +330,8 @@ export function OrganizationRelationsTabs({
           </label>
           {canAdmin && relationControls()}
           {canAdmin && (
-            <Space>
+            <Space wrap size={8}>
+              {membership && <Button onClick={() => setSelectedMembershipId(null)}>新建另一条</Button>}
               <Button
                 type="primary"
                 loading={saving}
@@ -349,7 +353,6 @@ export function OrganizationRelationsTabs({
                   "BP关系保存失败",
                 )}
               >{membership ? "保存服务范围" : "新建BP关系"}</Button>
-              {membership && <Button onClick={() => setSelectedMembershipId(null)}>新建另一条</Button>}
             </Space>
           )}
         </div>
@@ -362,12 +365,12 @@ export function OrganizationRelationsTabs({
         <div className="relation-panel">
           <div className="detail-toolbar">
             <Typography.Paragraph type="secondary">同一生效版本的分摊比例必须精确等于100%。</Typography.Paragraph>
-            {canAdmin && <Button onClick={() => { setEditingCostCenter(null); costCenterForm.resetFields(); setNewCostCenterOpen(true) }}>新建成本中心</Button>}
+            {canAdmin && <Button type="primary" onClick={() => { setEditingCostCenter(null); costCenterForm.resetFields(); setNewCostCenterOpen(true) }}>新建成本中心</Button>}
           </div>
           {/* EDIT-UNUSED-20261126: master data corrections do not create allocation events. */}
           {canAdmin && <Table<CostCenter> size="small" rowKey="id" dataSource={[...costCenters]} pagination={{ pageSize: 10 }} columns={[
             { title: "成本中心代码", dataIndex: "code" }, { title: "名称", dataIndex: "name" },
-            { title: "操作", render: (_, item) => <Button type="link" onClick={() => {
+            { title: "操作", render: (_, item) => <Button type="link" size="small" onClick={() => {
               setEditingCostCenter(item); costCenterForm.resetFields(); costCenterForm.setFieldsValue(item); setNewCostCenterOpen(true)
             }}>编辑</Button> },
           ]} />}
@@ -411,14 +414,14 @@ export function OrganizationRelationsTabs({
                     title: "操作",
                     width: 90,
                     render: (_value: unknown, _row: CostAllocationLine, index: number) => (
-                      <Button type="link" danger onClick={() => setAllocation((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>移除</Button>
+                      <Button type="link" size="small" danger onClick={() => setAllocation((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>移除</Button>
                     ),
                   }]
                 : []),
             ]}
           />
           {canAdmin && (
-            <Space wrap>
+            <Space wrap size={8}>
               <Button onClick={() => setAllocation((rows) => [...rows, { cost_center_id: costCenters[0]?.id ?? "", allocation_percent: "0.0000" }])} disabled={!costCenters.length}>增加一行</Button>
               <Tag color={allocationValid ? "success" : "error"}>当前合计 {allocationTotal.toFixed(4)}%</Tag>
             </Space>
@@ -450,7 +453,7 @@ export function OrganizationRelationsTabs({
           <div className="relation-grid relation-grid-three">
             <label>
               <span className="field-label">年度</span>
-              <InputNumber min={2000} max={2200} precision={0} value={year} onChange={(value) => setYear(Number(value ?? currentYear))} />
+              <InputNumber min={2000} max={2200} precision={0} value={year} onChange={(value) => setYear(Number(value ?? Number(businessDate().slice(0, 4))))} />
             </label>
             <label>
               <span className="field-label">币种</span>

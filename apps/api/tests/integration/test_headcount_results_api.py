@@ -3,6 +3,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,6 +34,18 @@ def _month_end(period_month: date) -> date:
         else date(period_month.year, period_month.month + 1, 1)
     )
     return next_month - timedelta(days=1)
+
+
+async def test_headcount_defaults_to_business_day_but_respects_explicit_date(business_client, admin_token, monkeypatch):
+    # UTC 仍在上个月时，省略统计日和显式指定历史日不可混为一谈。
+    from hris.core.business_calendar import business_date
+    from hris.modules.workforce import extended_api
+    monkeypatch.setattr(extended_api, "business_date", lambda: business_date(datetime(2026, 11, 30, 16, 30, tzinfo=UTC)))
+    for extra, expected in [({}, "2026-12-01"), ({"as_of": "2026-11-30"}, "2026-11-30")]:
+        result = await business_client.get("/api/v1/workforce/headcount-results",
+            params={"period_month": "2026-12-01", **extra}, headers=_auth(admin_token))
+        assert result.status_code == 200, result.text
+        assert result.json()["as_of"] == expected
 
 
 async def test_headcount_results_freeze_override_and_immutable_snapshots(
@@ -251,3 +264,47 @@ async def test_headcount_results_freeze_override_and_immutable_snapshots(
     )
     assert third_version.status_code == 201, third_version.text
     assert third_version.json()["version"] == 3
+
+    path = "/api/v1/workforce/headcount-snapshots"
+    headers = _auth(admin_token)
+    old_id = start_snapshot.json()["id"]
+    revision = await business_client.post(path, headers=headers, json={
+        **start_snapshot_payload, "parent_batch_id": old_id, "reason": "复核修订",
+    })
+    assert revision.status_code == 201, revision.text
+    params = {"period_month": period_month.isoformat(), "offset": 1, "limit": 1}
+    history = await business_client.get(path, headers=headers, params=params)
+    assert history.status_code == 200, history.text
+    assert history.json()["total"] == 3
+    [revised] = history.json()["items"]
+    assert revised["parent_batch_id"] == old_id and revised["version"] == 2
+    assert revised["row_count"] == 1 and revised["created_at"]
+    for batch_id, count, version in [(old_id, 10, 1), (revised["id"], 13, 3)]:
+        lines = await business_client.get(f"{path}/{batch_id}/lines", headers=headers,
+            params={"organization_id": str(organization.id), "job_id": str(job.id)})
+        assert lines.status_code == 200, lines.text
+        [detail] = lines.json()["items"]
+        assert Decimal(detail["planned_count"]) == count and detail["plan_version"] == version
+        assert detail["person_count"] == 0 and detail["organization_code"] == organization.code
+        miss = await business_client.get(f"{path}/{batch_id}/lines", headers=headers, params={"job_id": str(uuid4())})
+        assert miss.json()["total"] == 0 and miss.json()["items"] == []
+
+
+async def test_empty_headcount_snapshot_and_permissions(business_client, admin_token, restricted_token):
+    path = "/api/v1/workforce/headcount-snapshots"
+    params = {"period_month": "2073-02-01"}
+    headers = _auth(admin_token)
+    created = await business_client.post(path, headers=headers, json={
+        **params, "snapshot_type": "month_start", "boundary_at": "2073-02-01T00:00:00Z",
+        "timezone": "UTC", "rule_version": "v1", "reason": "无明细快照",
+    })
+    assert created.status_code == 201, created.text
+    batch_id = created.json()["id"]
+    history = await business_client.get(path, params=params, headers=headers)
+    [record] = history.json()["items"]
+    assert record["row_count"] == 0 and record["id"] == batch_id
+    lines = await business_client.get(f"{path}/{batch_id}/lines", headers=headers)
+    assert lines.json()["total"] == 0 and lines.json()["items"] == []
+    assert (await business_client.get(f"{path}/{uuid4()}/lines", headers=headers)).status_code == 404
+    for url in (path, f"{path}/{batch_id}/lines"):
+        assert (await business_client.get(url, params=params, headers=_auth(restricted_token))).status_code == 403

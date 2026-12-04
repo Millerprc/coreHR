@@ -1,0 +1,12 @@
+.bpms-flow-canvas { height: 480px; width: 100%; min-width: 0; border: 1px solid var(--bpms-border); border-radius: 8px; background: var(--bpms-bg); }
+.bpms-canvas-node { width: 184px; padding: 12px 16px; border: 1px solid var(--bpms-border); border-top: 4px solid var(--bpms-primary); border-radius: 8px; background: var(--bpms-bg); color: var(--bpms-text); }
+.bpms-canvas-node small { display: block; color: var(--bpms-muted); font-size: 12px; margin-bottom: 6px; }
+.bpms-canvas-node strong { display: block; font-size: 14px; overflow-wrap: anywhere; }
+.bpms-canvas-node-start, .bpms-canvas-node-end { border-radius: 24px; text-align: center; }
+.bpms-canvas-node-condition { border-style: dashed; }
+/* BPMS-SCENARIOS-20261201: simulated signing remains visibly distinct from approval. */
+.bpms-canvas-node-simulated_signature { border-top-style: double; border-top-width: 6px; }
+.bpms-canvas-node.is-selected { outline: 2px solid var(--bpms-primary); outline-offset: 3px; }
+.bpms-flow-canvas .react-flow__handle { width: 12px; height: 12px; background: var(--bpms-primary); }
+.bpms-flow-canvas .react-flow__node:focus-visible { outline: 3px solid var(--bpms-primary); }
+@media (max-width: 767px) { .bpms-flow-canvas { height: 360px; } }

@@ -58,6 +58,7 @@ class HistoricalRosterRow(BaseModel):
     # Requirement: D-102 — 该行是否有时点字段修正历史支撑。
     # False 意味着这一行的姓名等字段等于当前登记值，不是历史回放结果。
     field_history_available: bool
+    work_location_name: str | None = None
     corrected_fields: list[str]
 
 
@@ -78,6 +79,7 @@ async def get_historical_roster(
     as_of: date = Query(),
     search: str | None = Query(default=None, max_length=200),
     organization_id: UUID | None = Query(default=None),
+    person_id: UUID | None = Query(default=None),
     employment_status: str | None = Query(default=None, max_length=30),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -90,6 +92,7 @@ async def get_historical_roster(
         as_of=as_of,
         search=search,
         organization_id=organization_id,
+        person_id=person_id,
         employment_status=employment_status,
         limit=limit,
         offset=offset,

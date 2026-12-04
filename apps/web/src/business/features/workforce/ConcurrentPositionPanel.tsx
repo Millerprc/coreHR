@@ -1,6 +1,8 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
+import { businessDate } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -203,9 +205,7 @@ function errorMessage(caught: unknown, fallback: string): string {
 
 
 function localDate(): string {
-  const now = new Date()
-  const offset = now.getTimezoneOffset() * 60_000
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  return businessDate()
 }
 
 
@@ -380,7 +380,7 @@ export function ConcurrentPositionCreateModal({
     if (!open) return
     // 表单生命周期：每次打开都是空白表单，默认生效日期为今天。
     form.resetFields()
-    form.setFieldsValue({ effective_from: dayjs() })
+    form.setFieldsValue({ effective_from: dayjs(businessDate()) })
   }, [form, open])
 
   async function submit(): Promise<void> {
@@ -737,7 +737,7 @@ export function ConcurrentPositionSection({
             兼岗是人员在组织中的第二个岗位，以人员级组织关系保存；结束兼岗只关闭生效区间，历史记录保留。
           </Typography.Text>
         </div>
-        <Space size="middle" align="end">
+        <Space wrap size={8} align="end">
           {!hideCreateAction && (
             <Button
               type="primary"
@@ -866,7 +866,7 @@ export function ConcurrentPositionSection({
                 cancelText="取消"
                 onConfirm={() => void endPosition(position.id)}
               >
-                <Button type="link" danger disabled={!canAdmin} loading={saving}>结束</Button>
+                <Button type="link" size="small" danger disabled={!canAdmin} loading={saving}>结束</Button>
               </Popconfirm>
             ),
           },

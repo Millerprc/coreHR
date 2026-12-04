@@ -3,13 +3,13 @@
   background: #f4f6f8;
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-synthesis: none;
-  --corehr-accent: #1677ff;
+  --corehr-accent: #245cb5;
   --corehr-accent-strong: #0958d9;
-  --corehr-navy: #101828;
-  --corehr-border: #e5e7eb;
-  --corehr-muted: #667085;
+  --corehr-navy: #0f172a;
+  --corehr-border: #e2e8f0;
+  --corehr-muted: #506173;
   --corehr-surface: #ffffff;
-  --corehr-soft: #f5f7fa;
+  --corehr-soft: #f4f7fa;
   --corehr-radius: 8px;
 }
 
@@ -23,7 +23,7 @@ button, input, textarea, select { font: inherit; }
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(135deg, #102934 0%, #19485a 58%, #27708a 100%);
+  background: var(--corehr-soft);
 }
 
 .login-card {
@@ -32,8 +32,7 @@ button, input, textarea, select { font: inherit; }
   box-shadow: 0 24px 72px rgba(5, 34, 45, 0.28);
 }
 
-.login-brand,
-.business-brand span {
+.login-brand {
   display: grid;
   place-items: center;
   color: #fff;
@@ -48,7 +47,27 @@ button, input, textarea, select { font: inherit; }
 .business-shell { min-height: 100dvh; }
 .business-shell > .ant-layout-sider { background: var(--corehr-navy); }
 .business-brand { height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 20px; color: #fff; font-size: 18px; }
-.business-brand span { width: 34px; height: 34px; border-radius: 8px; }
+.business-brand .workspace-nav-icon { color: #60a5fa; }
+.login-brand .workspace-nav-icon { color: white; }
+.business-brand small { font-size: 11px; font-weight: 600; line-height: 22px; padding: 0 7px; border-radius: 4px; color: #bfdbfe; background: #1e3a5f; }
+/* UI-NAV-20261203：菜单可单独滚动，低屏幕仍能找到最末入口；当前项不靠图标颜色单独区分。 */
+.business-shell > .ant-layout-sider { position: sticky; top: 0; align-self: flex-start; height: 100dvh; }
+.business-shell > .ant-layout-sider .ant-layout-sider-children { display: flex; flex-direction: column; overflow: hidden; }
+.business-brand, .workspace-sider-user { flex: none; }
+.business-shell .ant-layout-sider .ant-menu-root { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #40536b transparent; padding-inline: 6px; }
+.workspace-nav-icon { display: inline-block; flex: none; vertical-align: middle; color: #94a3b8; }
+.ant-menu-item-selected .workspace-nav-icon, .ant-menu-submenu-selected > .ant-menu-submenu-title .workspace-nav-icon { color: #60a5fa; }
+.workspace-sider-user { display: flex; align-items: center; gap: 4px; padding: 10px 12px 10px 8px; color: white; border-top: 1px solid #26364d; }
+.workspace-sider-user .workspace-account-button { display: flex; flex: 1; min-width: 0; height: 44px; padding: 4px; gap: 6px; color: white; }
+.workspace-account-button .workspace-avatar { display: grid; place-items: center; flex: none; border-radius: 50%; width: 30px; height: 30px; background: #1d4ed8; color: white; }
+.workspace-account-name { display: grid; flex: 1; min-width: 0; text-align: left; line-height: 1.35; }
+.workspace-sider-user .messaging-bell-button { width: 36px; height: 40px; color: #cbd5e1; }
+.workspace-sider-user .ant-btn:not(:disabled):is(:hover,:focus-visible) { color: white; background: #1e3a5f; }
+.workspace-sider-user .ant-btn:focus-visible, .workspace-nav-toggle:focus-visible { outline: 2px solid #93c5fd; }
+.workspace-nav-toggle { display: grid; place-items: center; width: 100%; height: 100%; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.ant-layout-sider-collapsed .ant-layout-sider-children { visibility: hidden; }
+.workspace-sider-user strong, .workspace-sider-user small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-sider-user small { color: #a9b8cb; font-size: 11px; }
 .business-header {
   min-height: 64px;
   height: auto;
@@ -61,8 +80,7 @@ button, input, textarea, select { font: inherit; }
 }
 .business-breadcrumb { display: flex; align-items: center; gap: 8px; }
 .business-breadcrumb-group { color: #667085; }
-.user-summary { display: grid; text-align: right; line-height: 1.35; }
-.business-content { padding: 24px; overflow: auto; background: #f5f7fa; }
+.business-content { padding: 24px; overflow: auto; background: var(--corehr-soft); }
 /* 业务列表随窗口铺满侧栏外的内容区；独立详情和表单仍使用各自的阅读宽度。 */
 .workspace-section { width: 100%; }
 
@@ -71,7 +89,8 @@ button, input, textarea, select { font: inherit; }
 .organization-list-view { margin-top: 16px; background: var(--corehr-surface); }
 .organization-list-filters {
   display: grid;
-  grid-template-columns: minmax(260px, 1.5fr) minmax(180px, 0.8fr) auto;
+  /* UI-BUTTON-20261201: date tag and reset each need an auto-width column. */
+  grid-template-columns: minmax(260px, 1.5fr) minmax(180px, 0.8fr) auto auto;
   gap: 12px;
   align-items: center;
   padding: 16px;
@@ -79,6 +98,7 @@ button, input, textarea, select { font: inherit; }
 }
 .organization-list-filters .ant-input-affix-wrapper,
 .organization-list-filters .ant-select { width: 100%; }
+.organization-list-filters > .ant-btn { justify-self: end; }
 
 /* Requirement: ORG-PROT-002 — 已确认的组织详情在独立标签页使用信息主区、日期条和变更记录页签。 */
 .organization-detail-page { width: min(1320px, 100%); margin: 0 auto; }
@@ -128,6 +148,8 @@ button, input, textarea, select { font: inherit; }
 }
 .workspace-heading, .detail-toolbar, .organization-title-row, .panel-heading {
   display: flex;
+  /* UI-BUTTON-20261201: action groups wrap instead of squeezing titles/buttons. */
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -167,7 +189,7 @@ button, input, textarea, select { font: inherit; }
   margin-bottom: 20px;
 }
 .filter-flat > * { min-width: 0; }
-.filter-flat-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.filter-flat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .filter-field { display: grid; gap: 6px; min-width: 180px; }
 .filter-field .field-label { margin-bottom: 0; }
 .filter-field .ant-select,
@@ -187,7 +209,13 @@ button, input, textarea, select { font: inherit; }
 }
 .filter-grid > label { min-width: 0; }
 .filter-grid .ant-select, .filter-grid .ant-input { width: 100%; }
-.tab-actions { display: flex; justify-content: flex-end; width: 100%; margin-bottom: 14px; }
+.tab-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; width: 100%; margin-bottom: 14px; }
+/* UI-BUTTON-20261201: footer actions align right without changing DOM/tab order. */
+.drawer-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; width: 100%; gap: 8px; }
+.ant-drawer-footer { display: flex; justify-content: flex-end; }
+.ant-drawer-footer > .ant-space { max-width: 100%; }
+.ant-modal-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ant-modal-root .ant-modal .ant-modal-footer > .ant-btn + .ant-btn { margin-inline-start: 0; }
 /* Requirement: D-091 — 同一容器内的工具条有两种排布：默认右对齐按钮行，
    split 变体把说明文字放左侧、主按钮留在行尾（画板工具条）。 */
 .tab-actions.split { justify-content: space-between; align-items: center; }
@@ -291,7 +319,6 @@ button, input, textarea, select { font: inherit; }
   .workspace-entry-grid, .filter-grid, .dictionary-layout, .organization-layout, .relation-grid, .relation-controls, .relation-grid-three { grid-template-columns: 1fr; }
   .dictionary-list, .organization-tree-panel { border-right: 0; border-bottom: 1px solid var(--corehr-border); max-height: 340px; }
   .dictionary-detail, .organization-detail-panel { padding: 16px; }
-  .user-summary { display: none; }
   .organization-list-filters { grid-template-columns: 1fr; }
 }
 
@@ -306,50 +333,11 @@ button, input, textarea, select { font: inherit; }
   margin-top: 12px;
 }
 
-/* Requirement: D-100 — 顶栏消息铃铛与站内信列表样式；未读消息高亮，正文只按纯文本排版。 */
+/* UI-ACCOUNT-20261203：侧栏的消息入口沿用站内信抽屉。 */
 .messaging-bell-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  /* UI-BUTTON-20261201: only constrain icon geometry; AntD owns interaction states. */
   width: 32px;
-  height: 32px;
   padding: 0;
-  border: 0;
-  border-radius: var(--corehr-radius);
-  background: transparent;
-  color: var(--corehr-navy);
-  cursor: pointer;
-}
-.messaging-bell-button:hover { background: var(--corehr-soft); }
-.messaging-bell-icon {
-  position: relative;
-  display: inline-block;
-  width: 14px;
-  height: 13px;
-  border: 2px solid currentColor;
-  border-bottom-color: transparent;
-  border-radius: 8px 8px 2px 2px;
-}
-.messaging-bell-icon::before {
-  content: "";
-  position: absolute;
-  left: -3px;
-  right: -3px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: currentColor;
-}
-.messaging-bell-icon::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: -5px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  transform: translateX(-50%);
 }
 .messaging-panel { display: grid; gap: 12px; width: 100%; }
 .messaging-list { margin: 0; padding: 0; list-style: none; }
@@ -436,3 +424,22 @@ button, input, textarea, select { font: inherit; }
   border-radius: 3px 3px 0 0;
 }
 .license-guide { margin: 0 0 18px; padding-left: 20px; color: var(--corehr-muted); font-size: 13px; line-height: 1.8; }
+/* PEOPLE-ORG-VIEW-20261201: 小窗口上下排列，人员表保持横向可滚动。 */
+.people-organization-layout { display: grid; grid-template-columns: minmax(220px, 28%) minmax(0, 1fr); gap: 16px; }
+.people-organization-layout > aside { overflow: auto; max-height: 70vh; }
+/* PEOPLE-ORG-COMPACT-B-20261201: B 方案只作用于人员树，40px 单行；深层节点保留最小宽度，由树容器滚动。 */
+.people-directory-person-node .ant-tree-node-content-wrapper { display: flex; min-width: 0; flex: 1; padding: 0; }
+.people-directory-person-node .ant-tree-iconEle { display: none; }
+.people-directory-person-node .ant-tree-title { display: block; min-width: 0; flex: 1; }
+.people-directory-person.ant-btn { width: 100%; min-width: 240px; height: 40px; display: grid; grid-template-columns: 24px minmax(0, 0.9fr) minmax(0, 1fr) 6ch; gap: 8px; align-items: center; padding: 4px 8px; border-radius: 5px; white-space: nowrap; text-align: left; font-size: 12px; color: #263348; }
+.people-directory-avatar { display: flex; align-items: center; }
+.people-directory-avatar .ant-avatar { background: #eef3f7; color: #31516c; font-size: 11px; }
+.people-directory-name { display: flex; min-width: 0; font-weight: 500; }
+.people-directory-name > span:first-child, .people-directory-job, .people-directory-number { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-directory-concurrent { flex-shrink: 0; }
+.people-directory-job, .people-directory-number { color: #667085; font-size: 11px; }
+.people-directory-number { text-align: right; font-variant-numeric: tabular-nums; }
+.people-directory-person.ant-btn:hover { background: #eef3f7; color: #263348; }
+.people-directory-person.ant-btn:focus-visible { outline: 2px solid #1677ff; outline-offset: -2px; }
+.people-organization-layout mark { background: #fff1b8; color: #141414; }
+@media (max-width: 900px) { .people-organization-layout { grid-template-columns: minmax(0, 1fr); } }

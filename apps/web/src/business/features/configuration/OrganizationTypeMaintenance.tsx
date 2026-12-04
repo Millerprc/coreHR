@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Space, Table, Tag } from "antd"
 import { useCallback, useEffect, useState } from "react"
@@ -50,17 +51,17 @@ export function OrganizationTypeMaintenance({ token, canAdmin }: { readonly toke
   const errorAlert = error && <Alert type="error" showIcon title={error} />
   return <>
     {errorAlert}
-    {canAdmin && <Button onClick={() => edit("new")}>新增部门类型</Button>}
+    {canAdmin && <Button type="primary" onClick={() => edit("new")}>新增部门类型</Button>}
     <Table rowKey="id" loading={loading} dataSource={[...items]} columns={[
       { title: "编号", dataIndex: "code" }, { title: "名称", dataIndex: "name" },
       { title: "排序", dataIndex: "sort_order" },
       { title: "状态", render: (_, item: OrganizationType) => <Tag color={item.is_active ? "success" : "default"}>{item.is_active ? "启用" : "禁用"}</Tag> },
-      ...(canAdmin ? [{ title: "操作", render: (_: unknown, item: OrganizationType) => <Space>
-        <Button type="link" onClick={() => edit(item)}>编辑</Button>
-        <Button type="link" danger={item.is_active} onClick={() => { setReason(""); setToggling(item) }}>{item.is_active ? "禁用" : "启用"}</Button>
+      ...(canAdmin ? [{ title: "操作", render: (_: unknown, item: OrganizationType) => <Space wrap size={8}>
+        <Button type="link" size="small" onClick={() => edit(item)}>编辑</Button>
+        <Button type="link" size="small" danger={item.is_active} onClick={() => { setReason(""); setToggling(item) }}>{item.is_active ? "禁用" : "启用"}</Button>
       </Space> }] : []),
     ]} />
-    <Drawer title={editing === "new" ? "新增部门类型" : "编辑部门类型"} open={editing !== null} onClose={() => !saving && setEditing(null)} extra={<Button loading={saving} onClick={() => form.submit()}>保存</Button>}>
+    <Drawer title={editing === "new" ? "新增部门类型" : "编辑部门类型"} open={editing !== null} onClose={() => !saving && setEditing(null)} extra={<Button type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>}>
       {errorAlert}
       <Form form={form} layout="vertical" onFinish={(values) => void save(values)}>
         {/* ORG-TYPE-CODE-20261118: accept Corp001 unchanged; keep the same length and character boundaries as the API. */}
@@ -70,7 +71,7 @@ export function OrganizationTypeMaintenance({ token, canAdmin }: { readonly toke
         <Form.Item label="排序" name="sort_order" rules={[{ required: true }]}><InputNumber min={0} precision={0} /></Form.Item>
       </Form>
     </Drawer>
-    <Modal title={toggling?.is_active ? "禁用部门类型" : "启用部门类型"} open={toggling !== null} onCancel={() => !saving && setToggling(null)} onOk={() => void toggle()} confirmLoading={saving} okButtonProps={{ disabled: !reason.trim() }}>
+    <Modal title={toggling?.is_active ? "禁用部门类型" : "启用部门类型"} open={toggling !== null} onCancel={() => !saving && setToggling(null)} onOk={() => void toggle()} confirmLoading={saving} okButtonProps={{ danger: toggling?.is_active, disabled: !reason.trim() }}>
       {errorAlert}
       <p>当前或未来生效组织仍引用的部门类型不能禁用。</p>
       <Input.TextArea aria-label="启停原因" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 
+import { businessDate } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -12,10 +14,8 @@ import {
   Space,
   Tabs,
   Tag,
-  Tree,
   Typography,
 } from "antd"
-import type { DataNode } from "antd/es/tree"
 import dayjs from "dayjs"
 import type { Dayjs } from "dayjs"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -28,11 +28,14 @@ import { FilterBar } from "../../components/FilterBar"
 import { FilterField } from "../../components/FilterField"
 import { WorkspaceDenied, WorkspaceShell } from "../../components/WorkspaceShell"
 import { reportingApi } from "./reporting-api"
+import { ReportingImport } from "./ReportingImport"
+import { ReportingGraph } from "./ReportingGraph"
 import type {
   PersonOption,
   ReportingRelation,
   ReportingRelationPage,
   ReportingRelationType,
+  ReportingStatus,
 } from "./reporting-api"
 
 
@@ -52,6 +55,7 @@ interface RelationFormValues {
 
 
 interface ReportingFilterDraft {
+  readonly status: ReportingStatus | "all"
   readonly effectiveAt?: string
   readonly managerPersonId?: string
   readonly subordinatePersonId?: string
@@ -70,13 +74,6 @@ interface PersonSelectProps {
 }
 
 
-interface ReportingGraphNode {
-  readonly key: string
-  readonly personId: string
-  readonly name: string
-  readonly relationType: ReportingRelationType | null
-  readonly children: readonly ReportingGraphNode[]
-}
 
 
 const RELATION_TYPE_LABELS: Record<ReportingRelationType, string> = {
@@ -95,15 +92,20 @@ const RELATION_TYPE_OPTIONS = [
   { label: "虚线（兼岗、项目、专业或协同）", value: "dotted" },
 ]
 const PAGE_SIZE = 20
+// 汇报台账默认只看有效关系；历史与未来记录可按同一业务时点另查。
+const DEFAULT_FILTERS: ReportingFilterDraft = { status: "active" }
+const STATUS_LABELS = { active: "生效中", pending: "待生效", ended: "已结束" } as const
+const STATUS_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  ...Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
+]
 // 后端 reporting-relations 的 page_size 上限是 200，关系图按该上限拉取。
 const GRAPH_PAGE_SIZE = 200
 const PERSON_SEARCH_DELAY_MS = 250
 
 
 function localDate(): string {
-  const now = new Date()
-  const offset = now.getTimezoneOffset() * 60_000
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  return businessDate()
 }
 
 
@@ -112,108 +114,6 @@ function errorMessage(caught: unknown, fallback: string): string {
 }
 
 
-function isRelationEffective(relation: ReportingRelation, today: string): boolean {
-  // Requirement: ORG-REPORT-007 — 有效期区间为 [effective_from, effective_to)，
-  // effective_to 为空表示当前有效。
-  if (relation.effectiveFrom && relation.effectiveFrom > today) return false
-  if (relation.effectiveTo && relation.effectiveTo <= today) return false
-  return true
-}
-
-
-// Requirement: ORG-REPORT-006 — 同一上级、下级和类型可以存在多段有效期，
-// 关系图只保留生效日期最新的一条，避免历史关系重复成节点。
-function dedupeRelations(relations: readonly ReportingRelation[]): readonly ReportingRelation[] {
-  const latest = new Map<string, ReportingRelation>()
-  for (const relation of relations) {
-    const key = `${relation.managerPersonId}|${relation.subordinatePersonId}|${relation.relationType}`
-    const current = latest.get(key)
-    if (!current || relation.effectiveFrom > current.effectiveFrom) latest.set(key, relation)
-  }
-  return Array.from(latest.values())
-}
-
-
-// Requirement: ORG-REPORT-005 — 同类型汇报关系不得成环，关系图在建树时截断回环边。
-function buildReportingGraph(
-  relations: readonly ReportingRelation[],
-  today: string,
-): readonly ReportingGraphNode[] {
-  const edges = dedupeRelations(relations.filter((relation) => isRelationEffective(relation, today)))
-  if (!edges.length) return []
-
-  const childMap = new Map<string, readonly ReportingRelation[]>()
-  const subordinateIds = new Set<string>()
-  const nameByPerson = new Map<string, string>()
-  for (const relation of edges) {
-    childMap.set(relation.managerPersonId, [
-      ...(childMap.get(relation.managerPersonId) ?? []),
-      relation,
-    ])
-    subordinateIds.add(relation.subordinatePersonId)
-    if (relation.managerName) nameByPerson.set(relation.managerPersonId, relation.managerName)
-    if (relation.subordinateName) nameByPerson.set(relation.subordinatePersonId, relation.subordinateName)
-  }
-
-  const rootIds: string[] = []
-  for (const relation of edges) {
-    if (!subordinateIds.has(relation.managerPersonId) && !rootIds.includes(relation.managerPersonId)) {
-      rootIds.push(relation.managerPersonId)
-    }
-  }
-  // 关系数据成环时不存在根节点，用第一条关系的上级兜底，避免关系图整体空白。
-  if (!rootIds.length) rootIds.push(edges[0].managerPersonId)
-
-  const buildNode = (
-    personId: string,
-    relationType: ReportingRelationType | null,
-    key: string,
-    path: ReadonlySet<string>,
-  ): ReportingGraphNode => {
-    const children = (childMap.get(personId) ?? []).map((relation, index) => {
-      const childKey = `${key}-${relation.subordinatePersonId}-${index}`
-      if (path.has(relation.subordinatePersonId)) {
-        return {
-          key: childKey,
-          personId: relation.subordinatePersonId,
-          name: relation.subordinateName || relation.subordinatePersonId,
-          relationType: relation.relationType,
-          children: [],
-        }
-      }
-      const nextPath = new Set(path)
-      nextPath.add(relation.subordinatePersonId)
-      return buildNode(relation.subordinatePersonId, relation.relationType, childKey, nextPath)
-    })
-    return {
-      key,
-      personId,
-      name: nameByPerson.get(personId) ?? personId,
-      relationType,
-      children,
-    }
-  }
-
-  return rootIds.map((rootId, index) => buildNode(rootId, null, `root-${rootId}-${index}`, new Set([rootId])))
-}
-
-
-function toTreeData(nodes: readonly ReportingGraphNode[]): DataNode[] {
-  return nodes.map((node) => ({
-    key: node.key,
-    title: (
-      <Space size={6}>
-        <span>{node.name}</span>
-        {node.relationType && (
-          <Tag color={RELATION_TYPE_COLORS[node.relationType]} variant="outlined">
-            {RELATION_TYPE_LABELS[node.relationType]}
-          </Tag>
-        )}
-      </Space>
-    ),
-    children: toTreeData(node.children),
-  }))
-}
 
 
 function PersonSelect({
@@ -300,8 +200,10 @@ function PersonSelect({
 export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps): JSX.Element {
   const [activeTab, setActiveTab] = useState<"relations" | "graph">("relations")
   // Requirement: D-091 — 筛选为草稿式：改值不立即查询，点「查询」才生效（与画板一致）。
-  const [filterDraft, setFilterDraft] = useState<ReportingFilterDraft>({})
-  const [filters, setFilters] = useState<ReportingFilterDraft>({})
+  const [filterDraft, setFilterDraft] = useState(DEFAULT_FILTERS)
+  const [filters, setFilters] = useState(DEFAULT_FILTERS)
+  const [revision, refreshList] = useState(0)
+  const listRequest = useRef(0)
   const [page, setPage] = useState(1)
   const [relations, setRelations] = useState<ReportingRelationPage>({
     items: [],
@@ -312,6 +214,7 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
   const [graphRelations, setGraphRelations] = useState<readonly ReportingRelation[]>([])
   const [loading, setLoading] = useState(true)
   const [graphLoading, setGraphLoading] = useState(false)
+  const graphRequest = useRef(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [forbidden, setForbidden] = useState(false)
@@ -319,68 +222,90 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
   const [form] = Form.useForm<RelationFormValues>()
 
   const loadRelations = useCallback(async () => {
+    const sequence = ++listRequest.current
     setLoading(true)
     setError(null)
     try {
       const result = await reportingApi.list(token, {
+        status: filters.status,
         effectiveAt: filters.effectiveAt,
         managerPersonId: filters.managerPersonId,
         subordinatePersonId: filters.subordinatePersonId,
         page,
         pageSize: PAGE_SIZE,
       })
-      setRelations(result)
+      if (sequence !== listRequest.current) return
+      const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE))
+      if (page > lastPage) setPage(lastPage)
+      else setRelations(result)
     } catch (caught) {
+      if (sequence !== listRequest.current) return
       if (caught instanceof ApiClientError && caught.status === 403) setForbidden(true)
       else setError(errorMessage(caught, "汇报关系加载失败"))
     } finally {
-      setLoading(false)
+      if (sequence === listRequest.current) setLoading(false)
     }
   }, [filters, page, token])
 
   const loadGraph = useCallback(async () => {
+    const sequence = ++graphRequest.current
     setGraphLoading(true)
+    // REPORTING-GRAPH-A-20261201: Never retain readable cards after a failed permission refresh.
+    setGraphRelations([])
+    setError(null)
     try {
-      const result = await reportingApi.list(token, { page: 1, pageSize: GRAPH_PAGE_SIZE })
-      setGraphRelations(result.items)
+      // REPORTING-IMPORT-20261201: A batch may exceed 200 rows; load all current edges,
+      // and ignore older requests after switching tabs, refresh, or unmount.
+      const all: ReportingRelation[] = []
+      const effectiveAt = localDate()
+      for (let nextPage = 1; ; nextPage += 1) {
+        const result = await reportingApi.list(token, { page: nextPage, pageSize: GRAPH_PAGE_SIZE, effectiveAt })
+        if (sequence !== graphRequest.current) return
+        all.push(...result.items)
+        if (!result.items.length || nextPage * GRAPH_PAGE_SIZE >= result.total) break
+      }
+      setGraphRelations(all)
     } catch (caught) {
-      setError(errorMessage(caught, "汇报关系图加载失败"))
+      if (sequence === graphRequest.current) {
+        setGraphRelations([])
+        if (caught instanceof ApiClientError && (caught.status === 401 || caught.status === 403)) {
+          setForbidden(true)
+        } else setError(errorMessage(caught, "汇报关系图加载失败"))
+      }
     } finally {
-      setGraphLoading(false)
+      if (sequence === graphRequest.current) setGraphLoading(false)
     }
   }, [token])
 
   useEffect(() => {
     void loadRelations()
-  }, [loadRelations])
+    return () => { listRequest.current += 1 }
+  }, [loadRelations, revision])
 
   useEffect(() => {
     if (activeTab === "graph") void loadGraph()
+    return () => { graphRequest.current += 1 }
   }, [activeTab, loadGraph])
 
   useEffect(() => {
     if (!formOpen) return
     // 表单生命周期：每次打开都是空白表单，默认关系类型为直属、生效日期为今天。
     form.resetFields()
-    form.setFieldsValue({ relation_type: "direct", effective_from: dayjs() })
+    form.setFieldsValue({ relation_type: "direct", effective_from: dayjs(businessDate()) })
   }, [form, formOpen])
 
-  const graphData = useMemo(
-    () => toTreeData(buildReportingGraph(graphRelations, localDate())),
-    [graphRelations],
-  )
 
   // Requirement: D-091 — 草稿式筛选：点「查询」才提交筛选条件并回到第一页。
   function applyFilters(): void {
     setPage(1)
-    setFilters(filterDraft)
+    setFilters({ ...filterDraft })
   }
 
-  // Requirement: D-091 — 「重置」清空全部筛选条件（含生效日期与人员）。
+  // 重置回到今天生效中的汇报关系，同时清空人员条件。
   function resetFilters(): void {
-    setFilterDraft({})
+    setFilterDraft(DEFAULT_FILTERS)
     setPage(1)
-    setFilters({})
+    setFilters({ ...DEFAULT_FILTERS })
   }
 
   async function submitForm(): Promise<void> {
@@ -401,7 +326,7 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
         effectiveTo: values.effective_to ? values.effective_to.format("YYYY-MM-DD") : undefined,
       })
       setFormOpen(false)
-      await loadRelations()
+      refreshList(value => value + 1)
     } catch (caught) {
       setError(errorMessage(caught, "汇报关系保存失败"))
     } finally {
@@ -414,7 +339,7 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
     setError(null)
     try {
       await reportingApi.remove(token, relationId)
-      await loadRelations()
+      refreshList(value => value + 1)
     } catch (caught) {
       setError(errorMessage(caught, "结束汇报关系失败"))
     } finally {
@@ -439,7 +364,12 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
       title="汇报关系"
       subtitle="维护员工的上级与下级汇报关系；实线表示主要业务管理关系，虚线表示兼岗、项目、专业或协同关系。"
       actions={(
-        <Space wrap>
+        <Space wrap size={8}>
+          {/* REPORTING-IMPORT-20261201: Import respects write permission and refreshes both views. */}
+          {canAdmin && <ReportingImport token={token} onDone={() => {
+            refreshList(value => value + 1)
+            if (activeTab === "graph") void loadGraph()
+          }} />}
           <Button
             type="primary"
             disabled={!canAdmin}
@@ -480,9 +410,14 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
                     </>
                   )}
                 >
-                  <FilterField label="生效日期">
+                  <FilterField label="状态">
+                    <Select aria-label="按状态筛选" value={filterDraft.status} options={STATUS_OPTIONS}
+                      onChange={(status) => setFilterDraft((previous) => ({ ...previous, status }))} />
+                  </FilterField>
+                  <FilterField label="时点日期">
                     <DatePicker
-                      aria-label="按生效日期筛选"
+                      aria-label="按时点日期筛选"
+                      placeholder="默认今天"
                       value={filterDraft.effectiveAt ? dayjs(filterDraft.effectiveAt) : null}
                       onChange={(value) => setFilterDraft((previous) => ({
                         ...previous,
@@ -566,6 +501,14 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
                       render: (value: string | null) => value ?? "长期有效",
                     },
                     {
+                      title: "状态",
+                      dataIndex: "status",
+                      width: 100,
+                      render: (status: ReportingStatus) => (
+                        <Tag color={{ active: "green", pending: "blue", ended: "default" }[status]}>{STATUS_LABELS[status]}</Tag>
+                      ),
+                    },
+                    {
                       title: "操作",
                       key: "action",
                       width: 120,
@@ -577,7 +520,7 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
                           cancelText="取消"
                           onConfirm={() => void endRelation(relation.id)}
                         >
-                          <Button type="link" danger disabled={!canAdmin} loading={saving}>结束</Button>
+                          <Button type="link" size="small" danger disabled={!canAdmin || relation.effectiveTo !== null} loading={saving}>结束</Button>
                         </Popconfirm>
                       ),
                     },
@@ -596,14 +539,8 @@ export function ReportingWorkspace({ token, canAdmin }: ReportingWorkspaceProps)
                 </Typography.Paragraph>
                 {graphLoading ? (
                   <Typography.Text type="secondary">关系图加载中…</Typography.Text>
-                ) : graphData.length ? (
-                  <Tree
-                    aria-label="汇报关系图"
-                    blockNode
-                    defaultExpandAll
-                    showLine={{ showLeafIcon: false }}
-                    treeData={graphData}
-                  />
+                ) : graphRelations.length ? (
+                  <ReportingGraph token={token} relations={graphRelations} />
                 ) : (
                   <EmptyState description="暂无生效的汇报关系" />
                 )}

@@ -14,6 +14,89 @@ const documentId = "62000000-0000-0000-0000-000000000009"
 describe("PersonnelSubrecordsPanel", () => {
   beforeEach(() => vi.restoreAllMocks())
 
+  it("selects an existing family record without copying or re-entering personal data", async () => {
+    const member = {id:"family-1",masked_name:"合*",masked_phone:"13****21",relationship_code:"配偶",
+      effective_from:"2000-01-01",effective_to:null,is_emergency_contact:false}
+    const mock = vi.fn(async (url:RequestInfo | URL, init?:RequestInit) => {
+      if (String(url).endsWith("/emergency-contacts") && init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({family_member_id:member.id,change_reason:"本人指定"})
+        member.is_emergency_contact = true
+        return Response.json(member)
+      }
+      if (String(url).endsWith("/family-members/family-1") && init?.method === "PATCH") {
+        expect(JSON.parse(String(init.body))).toMatchObject({is_emergency_contact:false})
+        member.is_emergency_contact = false
+        return Response.json(member)
+      }
+      return Response.json(String(url).endsWith("/family-members") ? [member] : [])
+    })
+    vi.stubGlobal("fetch",mock)
+    render(<PersonnelSubrecordsPanel section="sensitive" token="synthetic" personId={personId} canAdmin/>)
+    fireEvent.click(await screen.findByRole("button",{name:"新增紧急联系人"}))
+    expect(screen.queryByRole("textbox",{name:"姓名"})).toBeNull()
+    fireEvent.mouseDown(screen.getByRole("combobox",{name:"选择家庭成员"}))
+    fireEvent.click(await screen.findByTitle("合* · 配偶 · 13****21"))
+    fireEvent.change(screen.getByLabelText("变更原因"),{target:{value:"本人指定"}})
+    fireEvent.click(screen.getByRole("button",{name:/保\s*存/}))
+    expect(await screen.findByRole("button",{name:"取消紧急联系人"})).toBeInTheDocument()
+    expect(screen.getByText("13****21")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button",{name:"取消紧急联系人"}))
+    fireEvent.click(await screen.findByRole("button",{name:"确认移除"}))
+    await waitFor(() => expect(screen.queryByRole("button",{name:"取消紧急联系人"})).toBeNull())
+    expect(member.is_emergency_contact).toBe(false)
+  })
+
+  it("puts documents before contact information in the basic profile", async () => {
+    vi.stubGlobal("fetch",vi.fn(async () => Response.json([])))
+    render(<PersonnelSubrecordsPanel token="synthetic" personId={personId} section="sensitive" canAdmin={false}/>)
+    await screen.findByText("个人邮箱")
+    expect(screen.getAllByText("未填写")).toHaveLength(2)
+    expect(screen.getAllByRole("separator").map(section => section.textContent)).toEqual(
+      ["证件","联系方式","地址","紧急联系人"])
+  })
+
+  it.each(["工作联系方式","地址","紧急联系人"])("opens the %s form from its own add icon only for editors", async label => {
+    vi.stubGlobal("fetch",vi.fn(async () => Response.json([])))
+    const props = {token:"synthetic",personId,section:"sensitive" as const}
+    const {rerender} = render(<PersonnelSubrecordsPanel {...props} canAdmin={false}/>)
+    const name = "新增"+label
+    expect(screen.queryByRole("button",{name})).toBeNull()
+    rerender(<PersonnelSubrecordsPanel {...props} canAdmin/>)
+    const button = await screen.findByRole("button",{name})
+    expect(button.closest(".ant-table-placeholder")).not.toBeNull()
+    fireEvent.click(button)
+    expect(await screen.findByRole("dialog",{name})).toContainElement(screen.getByRole("button",{name:/保\s*存/}))
+  })
+
+  it("keeps the add action in the table footer after a contact exists", async () => {
+    vi.stubGlobal("fetch",vi.fn(async (url: RequestInfo | URL) => Response.json(
+      String(url).endsWith("/contacts") ? [{id:"example",contact_type:"work_email",masked_contact_value:"a***@example.test",effective_from:"2026-01-01"}] : [])))
+    render(<PersonnelSubrecordsPanel token="synthetic" personId={personId} section="sensitive" canAdmin/>)
+    expect((await screen.findByRole("button",{name:"新增工作联系方式"})).closest(".ant-table-footer")).not.toBeNull()
+  })
+
+  it("opens personal contacts in basic information, revealing only with explicit permission", async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      const path = String(url)
+      if (path.endsWith("/contacts")) return Response.json([{ id:"synthetic-phone", contact_type:"personal_phone",
+        masked_contact_value:"130****0000", is_primary:true, effective_from:"2020-01-01", effective_to:null }])
+      if (path.endsWith("/contact_value/reveal")) return Response.json({value:"13000000000"})
+      return Response.json([])
+    })
+    vi.stubGlobal("fetch",fetchMock)
+    const props = {token:"synthetic",personId,section:"sensitive" as const,canAdmin:false}
+    const {rerender} = render(<PersonnelSubrecordsPanel {...props} />)
+    expect(await screen.findByText("130****0000")).toBeVisible()
+    expect(screen.getByText("个人邮箱")).toBeVisible()
+    expect(screen.getByText("未填写")).toBeVisible()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/reveal"))).toBe(false)
+    rerender(<PersonnelSubrecordsPanel {...props} autoReveal />)
+    expect(await screen.findByText("13000000000")).toBeVisible()
+    expect(screen.queryByRole("button",{name:"查看明文"})).toBeNull()
+    rerender(<PersonnelSubrecordsPanel {...props} />)
+    expect(screen.queryByText("13000000000")).toBeNull()
+  })
+
   it("keeps sensitive values masked until an audited reveal reason is submitted", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)

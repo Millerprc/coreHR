@@ -4,12 +4,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { DictionaryWorkspace } from "./DictionaryWorkspace"
+import { DictionaryWorkspace, GeneralDictionaryWorkspace } from "./DictionaryWorkspace"
 
 
 const dictionary = {
   id: "20000000-0000-0000-0000-000000000001",
-  code: "EMPLOYEE_TYPE",
+  code: "CUSTOM_TYPE",
   name: "人员类型",
   english_name: null,
   description: null,
@@ -19,6 +19,38 @@ const dictionary = {
 
 
 describe("DictionaryWorkspace", () => {
+  it("PEOPLE-DICT-MOVE-20261201 excludes personnel dictionaries before selecting or loading items", async () => {
+    const request = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/items")
+      ? Response.json({ items: [], total: 0 })
+      : Response.json({ items: [
+        { ...dictionary, id: "employee", code: "EMPLOYEE_TYPE", name: "员工类型" },
+        { ...dictionary, id: "labels", code: "PERSON_LABEL_LIBRARY", name: "员工标签库" },
+        dictionary,
+      ], total: 3 }))
+    vi.stubGlobal("fetch", request)
+    render(<GeneralDictionaryWorkspace token="synthetic" canAdmin />)
+    await screen.findByRole("button", { name: "编辑字典" })
+    expect(screen.queryByText("员工类型")).not.toBeInTheDocument()
+    expect(screen.queryByText("员工标签库")).not.toBeInTheDocument()
+    await waitFor(() => expect(request).toHaveBeenCalledWith(`/api/v1/configuration/dictionaries/${dictionary.id}/items`, expect.anything()))
+    expect(request.mock.calls.some(([url]) => /\/(employee|labels)\/items/.test(String(url)))).toBe(false)
+  })
+
+  it("ORG-LEGAL-20261201 only mounts legal entities for workforce administrators", async () => {
+    const request = vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("/organization-types") ? [] : { items: [], total: 0 }))
+    vi.stubGlobal("fetch", request)
+    const { rerender } = render(<DictionaryWorkspace token="synthetic" />)
+    expect(screen.queryByRole("tab", { name: "法人主体" })).not.toBeInTheDocument()
+    expect(request).not.toHaveBeenCalled()
+    rerender(<DictionaryWorkspace token="synthetic" canAdminWorkforce canViewOrganization />)
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["组织管理基础资料", "法人主体", "职位基础资料"])
+    expect(screen.queryByRole("tab", { name: "通用字典" })).not.toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "组织管理基础资料" })).toHaveAttribute("aria-selected", "true")
+    expect(request.mock.calls.some((call) => String(call[0]).includes("legal-entities"))).toBe(false)
+    fireEvent.click(screen.getByRole("tab", { name: "法人主体" }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/api/v1/workforce/legal-entities?limit=20&offset=0", expect.anything()))
+    expect(request.mock.calls.some(([url]) => String(url).includes("/configuration/dictionaries"))).toBe(false)
+  })
   it("edits a dictionary definition including an unused code without a reason", async () => {
     let current = { ...dictionary, code: "CUSTOM" }
     const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -29,7 +61,7 @@ describe("DictionaryWorkspace", () => {
       return String(input).includes("/items") ? Response.json({ items: [], total: 0 }) : Response.json({ items: [current], total: 1 })
     })
     vi.stubGlobal("fetch", request)
-    render(<DictionaryWorkspace token="synthetic" canAdmin />)
+    render(<GeneralDictionaryWorkspace token="synthetic" canAdmin />)
     fireEvent.click(await screen.findByRole("button", { name: "编辑字典" }))
     fireEvent.change(screen.getByLabelText("代码"), { target: { value: "CORRECTED" } })
     fireEvent.change(screen.getByLabelText("中文名称"), { target: { value: "已修改字典" } })
@@ -78,7 +110,7 @@ describe("DictionaryWorkspace", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    render(<DictionaryWorkspace token="synthetic-token" canAdmin />)
+    render(<GeneralDictionaryWorkspace token="synthetic-token" canAdmin />)
 
     expect(await screen.findByText("正式员工")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "新建字典项" }))
@@ -104,7 +136,7 @@ describe("DictionaryWorkspace", () => {
       )),
     )
 
-    render(<DictionaryWorkspace token="restricted-token" canAdmin={false} />)
+    render(<GeneralDictionaryWorkspace token="restricted-token" canAdmin={false} />)
 
     expect(await screen.findByText("无权查看基础资料")).toBeInTheDocument()
   })

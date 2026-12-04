@@ -3,6 +3,14 @@
 
 import type { LicenseModuleKey } from "./types"
 
+// LIFECYCLE-NAV-20261201: 生命周期只承载业务台账；流程定义、申请与待办共用流程中心。
+export const lifecycleRoutes = [
+  { key: "lifecycle-onboarding", section: "onboarding", label: "入职管理" },
+  { key: "lifecycle-confirmation", section: "confirmation", label: "转正管理" },
+  { key: "lifecycle-movement", section: "movement", label: "调动管理" },
+  { key: "lifecycle-departure", section: "departure", label: "离职管理" },
+  { key: "lifecycle-contracts", section: "contracts", label: "合同管理" },
+] as const
 
 export type WorkspaceKey =
   | "dashboard"
@@ -11,10 +19,16 @@ export type WorkspaceKey =
   | "positions"
   | "reporting"
   | "people"
-  | "historical-roster"
+  | "people-configuration"
   | "headcount"
   | "recruitment"
-  | "lifecycle"
+  | "recruitment-configuration"
+  | "recruitment-applications"
+  | "recruitment-candidates"
+  | "recruitment-interviews"
+  | "recruitment-offers"
+  | (typeof lifecycleRoutes)[number]["key"]
+  | "bpms"
   | "attendance"
   | "governance"
   | "accounts"
@@ -31,7 +45,7 @@ export interface WorkspaceDefinition {
    * Requirement: D-108 — 受模块级授权管理的入口。
    * 该字段只声明「这个入口归属哪些授权模块」，不参与 permission 过滤：
    * 被锁模块依然可见可进入，只是入口带锁标、进入后显示授权说明面板。
-   * 一个入口可能归属多个模块（员工生命周期同时承载审批与流程引擎）。
+   * 一个入口可归属多个模块。
    */
   readonly licensedModules?: readonly LicenseModuleKey[]
   readonly available: boolean
@@ -49,7 +63,8 @@ export const workspaces: readonly WorkspaceDefinition[] = [
   {
     key: "configuration",
     label: "基础资料",
-    permission: "CONFIGURATION_VIEW",
+    // PEOPLE-DICT-MOVE-20261201: 通用字典页签移除，入口由组织/人员权限决定。
+    permission: "ORGANIZATION_VIEW",
     available: true,
   },
   {
@@ -70,24 +85,24 @@ export const workspaces: readonly WorkspaceDefinition[] = [
     permission: "WORKFORCE_ADMIN",
     available: true,
   },
-  { key: "people", label: "人员中心", permission: "WORKFORCE_ADMIN", available: true },
-  // Requirement: D-102 — 历史花名册入口挂在人员中心之后，读权限与接口一致（PERSON_VIEW）。
-  {
-    key: "historical-roster",
-    label: "历史花名册",
-    permission: "PERSON_VIEW",
-    available: true,
-  },
+  { key: "people", label: "员工档案", permission: "WORKFORCE_ADMIN", available: true },
+  { key: "people-configuration", label: "基础资料", permission: "WORKFORCE_ADMIN", available: true },
   { key: "headcount", label: "编制管理", permission: "WORKFORCE_ADMIN", available: true },
   { key: "recruitment", label: "招聘需求", permission: "LIFECYCLE_ADMIN", available: true },
-  // Requirement: D-108 — 员工生命周期同时承载审批与流程引擎，因此归属两个授权模块。
-  {
-    key: "lifecycle",
-    label: "员工生命周期",
+  { key: "recruitment-candidates", label: "候选人", permission: "LIFECYCLE_ADMIN", available: true, licensedModules: ["lifecycle"] },
+  { key: "recruitment-applications", label: "应聘记录", permission: "LIFECYCLE_ADMIN", available: true, licensedModules: ["lifecycle"] },
+  { key: "recruitment-interviews", label: "面试管理", permission: "LIFECYCLE_ADMIN", available: true, licensedModules: ["lifecycle"] },
+  { key: "recruitment-offers", label: "Offer 管理", permission: "LIFECYCLE_ADMIN", available: true, licensedModules: ["lifecycle"] },
+  { key: "recruitment-configuration", label: "基础资料", permission: "LIFECYCLE_ADMIN", available: true },
+  // BPMS-SCENARIOS-20261201: shared workflow entry is independent of lifecycle licensing.
+  { key: "bpms", label: "流程中心", licensedModules: ["workflow"], available: true },
+  ...lifecycleRoutes.map(({ key, label }) => ({
+    key,
+    label,
     permission: "LIFECYCLE_ADMIN",
-    licensedModules: ["lifecycle", "workflow"],
+    licensedModules: ["lifecycle"] as const,
     available: true,
-  },
+  })),
   {
     key: "attendance",
     label: "考勤管理",
@@ -118,9 +133,18 @@ export const workspaces: readonly WorkspaceDefinition[] = [
 export const organizationWorkspaceKeys: readonly WorkspaceKey[] = [
   "organization",
   "positions",
-  "reporting",
   "headcount",
   "configuration",
+]
+
+// PEOPLE-DICT-20261201: group personnel maintenance without changing existing URLs or permissions.
+// REPORTING-IMPORT-20261201: 汇报关系属于人员中心；保留原路由及权限，既有链接继续有效。
+export const peopleWorkspaceKeys: readonly WorkspaceKey[] = ["people", "reporting", "people-configuration"]
+
+// ATS-NAV-20261203：沿用评审图的工作顺序，招聘字典作为维护入口放在组尾。
+export const recruitmentWorkspaceKeys: readonly WorkspaceKey[] = [
+  "recruitment", "recruitment-applications", "recruitment-candidates",
+  "recruitment-interviews", "recruitment-offers", "recruitment-configuration",
 ]
 
 
@@ -130,6 +154,16 @@ export function isWorkspaceKey(key: string): key is WorkspaceKey {
 
 
 const organizationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+// ATS 简历筛选以应聘记录定位投递版本，不用候选人 ID 选择“最近一份”。
+export function screeningApplicationFromHash(hash: string): string | null {
+  const [prefix, id, ...rest] = hash.split("/")
+  return prefix === "#resume-screening" && !rest.length && organizationIdPattern.test(id ?? "") ? id : null
+}
+
+export function screeningUrl(applicationId: string): string {
+  return "#resume-screening/" + encodeURIComponent(applicationId)
+}
 
 
 function isIsoDate(value: string): boolean {
@@ -162,10 +196,18 @@ export function organizationDetailUrl(organizationId: string, effectiveAt: strin
 }
 
 
-export function workspaceFromHash(hash: string): WorkspaceKey {
+export function workspaceFromHash(hash: string, canManageLifecycle = false): WorkspaceKey {
   if (organizationDetailRouteFromHash(hash)) return "organization"
   const key = hash.replace(/^#/, "").split("?", 1)[0]
+  // PEOPLE-TIMEPOINT-20261201: old bookmarks open the unified personnel workspace.
+  if (key === "historical-roster") return "people"
+  if (key === "lifecycle") return canManageLifecycle ? "lifecycle-onboarding" : "bpms"
   return isWorkspaceKey(key) && workspaces.some((workspace) => workspace.key === key && workspace.available)
     ? key
     : "dashboard"
+}
+
+export function peopleHistoryFromHash(hash: string): boolean {
+  const [key, query = ""] = hash.replace(/^#/, "").split("?", 2)
+  return key === "historical-roster" || (key === "people" && new URLSearchParams(query).get("view") === "history")
 }

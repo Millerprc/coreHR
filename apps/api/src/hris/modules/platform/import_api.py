@@ -6,6 +6,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+from hris.modules.platform.import_excel import MAX_FILE, invalid, excel_to_csv, template_bytes, template_options
 
 from hris.core.database import get_db
 from hris.modules.platform.dependencies import ensure_permissions, require_permission
@@ -94,6 +96,29 @@ async def get_import_template(
         columns=columns,
         required_columns=required,
     )
+
+
+@router.get("/import-templates/{entity_type}/excel")
+async def download_excel_template(entity_type: ImportEntityType, db: DbSession, user: GovernanceViewer, request: Request) -> Response:
+    # EXCEL-OPTIONS-20261201: retain metadata endpoint and existing governance authorization.
+    columns, _ = _service(db, user, request).template(entity_type)
+    options = await template_options(db, columns, user.id, str(request.state.trace_id), entity_type)
+    content = await run_in_threadpool(template_bytes, columns, options, entity_type)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{entity_type}-template.xlsx"', "Cache-Control": "no-store"})
+
+
+@router.post("/import-templates/{entity_type}/read-excel")
+async def read_excel_template(entity_type: ImportEntityType, db: DbSession, user: GovernanceAdmin, request: Request) -> dict[str, str]:
+    if entity_type == "person_basic":
+        await ensure_permissions(user, db, "PERSON_IMPORT")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > MAX_FILE:
+            raise invalid("文件不能超过4MiB")
+        content.extend(chunk)
+    columns, _ = _service(db, user, request).template(entity_type)
+    return {"csv": await run_in_threadpool(excel_to_csv, bytes(content), columns)}
 
 
 @router.post(

@@ -13,7 +13,7 @@ describe("BusinessApp", () => {
   it("requires an administrator login before showing business data", () => {
     render(<BusinessApp />)
 
-    expect(screen.getByText("coreHR 管理员工作台")).toBeInTheDocument()
+    expect(screen.getByText("coreHR 工作台")).toBeInTheDocument()
     expect(screen.getByLabelText("账号")).toBeInTheDocument()
     expect(screen.getByLabelText("密码")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "登录" })).toBeInTheDocument()

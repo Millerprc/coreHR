@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate, businessTimestamp } from "../../../shared/businessDate"
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -35,8 +37,6 @@ interface GrantBatchValues {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
-const currentMonth = today.slice(0, 7)
 
 
 const batchStatusLabels: Record<string, string> = {
@@ -133,8 +133,8 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
     setDetail(null)
     batchForm.resetFields()
     batchForm.setFieldsValue({
-      period_code: currentMonth,
-      grant_date: today,
+      period_code: businessDate().slice(0, 7),
+      grant_date: businessDate(),
       items: [{ employment_id: undefined, leave_type_id: undefined, grant_days: 1 }],
     })
     setDrawerOpen(true)
@@ -239,17 +239,17 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
         { title: "发放日", dataIndex: "grant_date", width: 110 },
         { title: "来源", dataIndex: "source", width: 110, render: (value) => value === "rule_accrual" ? "规则计提" : "手工发放" },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "issued" ? "success" : value === "draft" ? "gold" : "default"}>{batchStatusLabels[value] ?? value}</Tag> },
-        { title: "发放时间", dataIndex: "issued_at", width: 200, render: (value) => value ? new Date(value).toLocaleString() : "—" },
+        { title: "发放时间", dataIndex: "issued_at", width: 200, render: (value) => value ? businessTimestamp(value) : "—" },
         {
           title: "操作",
           width: 180,
           render: (_value, row) => (
-            <Space>
-              <Button type="link" onClick={() => void openDetail(row)}>明细</Button>
+            <Space wrap size={8}>
+              <Button type="link" size="small" onClick={() => void openDetail(row)}>明细</Button>
               {canAdmin && row.status === "draft" ? (
                 <>
-                  <Button type="link" loading={saving} onClick={() => void issueBatch(row)}>发放</Button>
-                  <Button type="link" danger loading={saving} onClick={() => void voidBatch(row)}>作废</Button>
+                  <Button type="link" size="small" loading={saving} onClick={() => void issueBatch(row)}>发放</Button>
+                  <Button type="link" size="small" danger loading={saving} onClick={() => void voidBatch(row)}>作废</Button>
                 </>
               ) : null}
             </Space>
@@ -297,7 +297,7 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
           render: (_value, row) => `${row.effective_from} ~ ${row.effective_to ?? "长期"}`,
         },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : value === "draft" ? "gold" : "default"}>{value === "active" ? "已生效" : value === "draft" ? "草稿" : value}</Tag> },
-        { title: "操作", width: 80, render: (_value, row) => canAdmin && row.status === "draft" ? <Button type="link" onClick={() => { ruleForm.resetFields(); ruleForm.setFieldsValue(row); setEditingRule(row) }}>编辑</Button> : null },
+        { title: "操作", width: 80, render: (_value, row) => canAdmin && row.status === "draft" ? <Button type="link" size="small" onClick={() => { ruleForm.resetFields(); ruleForm.setFieldsValue(row); setEditingRule(row) }}>编辑</Button> : null },
       ]}
     />
 
@@ -329,14 +329,14 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
       open={drawerOpen}
       onClose={() => { setDrawerOpen(false); setDetail(null) }}
       footer={detail ? (
-        <Space>
+        <Space wrap size={8}>
           <Button onClick={() => { setDrawerOpen(false); setDetail(null) }}>关闭</Button>
           {canAdmin && detail.status === "draft" ? (
             <Button type="primary" loading={saving} onClick={() => void issueBatch(detail)}>确认发放</Button>
           ) : null}
         </Space>
       ) : (
-        <Space>
+        <Space wrap size={8}>
           <Button onClick={() => setDrawerOpen(false)}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => batchForm.submit()}>保存草稿</Button>
         </Space>
@@ -373,7 +373,7 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
         <Form form={batchForm} layout="vertical" requiredMark={false} onFinish={(values) => void submitBatch(values)}>
           <Space size="large">
             <Form.Item label="发放期间（YYYY-MM）" name="period_code" rules={[{ required: true }]}>
-              <Input placeholder={currentMonth} />
+              <Input placeholder={businessDate().slice(0, 7)} />
             </Form.Item>
             <Form.Item label="发放日" name="grant_date" rules={[{ required: true }]}>
               <Input type="date" />
@@ -384,7 +384,7 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
             {(fields, { add, remove }) => (
               <>
                 {fields.map((field) => (
-                  <Space key={field.key} align="start" size="small">
+                  <Space key={field.key} wrap align="start" size={8}>
                     <Form.Item
                       name={[field.name, "employment_id"]}
                       rules={[{ required: true, message: "请选择员工" }]}
@@ -404,7 +404,7 @@ export function LeaveGrantPanel({ token, canAdmin }: LeaveGrantPanelProps) {
                     >
                       <InputNumber min={0.5} step={0.5} precision={2} style={{ width: 120 }} />
                     </Form.Item>
-                    <Button type="link" danger onClick={() => remove(field.name)}>删除</Button>
+                    <Button type="link" size="small" danger onClick={() => remove(field.name)}>删除</Button>
                   </Space>
                 ))}
                 <Button type="dashed" onClick={() => add({ grant_days: 1 })}>添加明细</Button>

@@ -3,40 +3,41 @@
 
 import { Alert, Tabs, Typography } from "antd"
 
-import { ApplicationPanel } from "./ApplicationPanel"
 import { ContractPanel } from "./ContractPanel"
 import { HrEventPanel } from "./HrEventPanel"
-import { WorkflowPanel } from "./WorkflowPanel"
+import type { LifecycleSection } from "./api"
 
 
 interface LifecycleWorkspaceProps {
   readonly token: string
   readonly canAdmin: boolean
+  readonly section: LifecycleSection
 }
 
 
-export function LifecycleWorkspace({ token, canAdmin }: LifecycleWorkspaceProps) {
+const sections = {
+  onboarding: ["入职管理", "查看预入职、到岗确认及撤回入职记录。"],
+  confirmation: ["转正管理", "查看试用期转正、实习生转正式和外包转正式记录。"],
+  movement: ["调动管理", "查看调动、借调、兼岗、结束任职及劳动关系更正记录。"],
+  departure: ["离职管理", "查看离职与离职交接记录。交接独立办理。"],
+  contracts: ["合同管理", "维护合同与协议，查看签订、续签及变更记录。"],
+} as const
+
+export function LifecycleWorkspace({ token, canAdmin, section }: LifecycleWorkspaceProps) {
+  // 生命周期仅呈现业务台账；流程配置、通用待办在流程中心维护。
+  const [title, description] = sections[section]
+  const events = <HrEventPanel key={section} token={token} canAdmin={canAdmin} section={section} />
   return <section className="workspace-section" aria-labelledby="lifecycle-title">
     <div className="workspace-heading">
       <div>
-        <Typography.Title id="lifecycle-title" level={2}>员工生命周期</Typography.Title>
-        <Typography.Paragraph type="secondary">管理应聘、合同、审批以及入转调离兼等人事事件，所有变更均保留过程和审计记录。</Typography.Paragraph>
+        <Typography.Title id="lifecycle-title" level={2}>{title}</Typography.Title>
+        <Typography.Paragraph type="secondary">{description}</Typography.Paragraph>
       </div>
     </div>
-    <Alert
-      type="info"
-      showIcon
-      title="当前开放给主管理员"
-      description="审批关系和数据权限已保留扩展点；第二阶段先确保管理员可以完整配置、执行、回退和追溯。"
-    />
-    <Tabs
-      className="lifecycle-tabs"
-      items={[
-        { key: "events", label: "人事事件", children: <HrEventPanel token={token} canAdmin={canAdmin} /> },
-        { key: "workflow", label: "流程与待办", children: <WorkflowPanel token={token} canAdmin={canAdmin} /> },
-        { key: "applications", label: "候选人与应聘", children: <ApplicationPanel token={token} canAdmin={canAdmin} /> },
-        { key: "contracts", label: "合同与协议", children: <ContractPanel token={token} canAdmin={canAdmin} /> },
-      ]}
-    />
+    {!canAdmin ? <Alert type="info" title="此业务台账仅对管理员开放。个人申请与待办请前往流程中心。" /> :
+      section === "contracts" ? <Tabs key={section} className="lifecycle-tabs" items={[
+        { key: "contracts", label: "合同与协议", children: <ContractPanel token={token} canAdmin /> },
+        { key: "events", label: "合同事件", children: events },
+      ]} /> : events}
   </section>
 }

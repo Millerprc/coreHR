@@ -1,6 +1,24 @@
 services:
+  careers-lan:
+    image: nginx:1.27-alpine
+    profiles: ["careers-lan"]
+    ports:
+      - "${COREHR_CAREERS_BIND:-127.0.0.1}:5180:8080"
+    volumes:
+      - ./careers-lan.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../apps/web/build/careers:/srv/careers:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
   api:
     environment:
+      COREHR_ROSTER_DEMO_ENABLED: ${COREHR_ROSTER_DEMO_ENABLED:-false}
+      COREHR_ATS_DEMO_ENABLED: ${COREHR_ATS_DEMO_ENABLED:-false}
+      COREHR_ATS_DEMO_ACCOUNTS: '${COREHR_ATS_DEMO_ACCOUNTS:-{}}'
+      COREHR_ATS_DEMO_EMAILS: '${COREHR_ATS_DEMO_EMAILS:-{}}'
       COREHR_BOOTSTRAP_TOKEN: ${COREHR_BOOTSTRAP_TOKEN:-local-dev-bootstrap-only}
       COREHR_PERSONNEL_ENCRYPTION_KEYS: '${COREHR_PERSONNEL_ENCRYPTION_KEYS:-{}}'
       COREHR_PERSONNEL_ACTIVE_KEY_VERSION: ${COREHR_PERSONNEL_ACTIVE_KEY_VERSION:-}

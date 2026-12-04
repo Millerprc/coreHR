@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate, businessTimestamp } from "../../../shared/businessDate"
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -40,8 +42,6 @@ type DrawerMode = "cycle" | "window" | "draft" | null
 type ModalMode = "type" | "publish" | "swap" | null
 
 
-const today = new Date().toISOString().slice(0, 10)
-const currentMonth = today.slice(0, 7)
 
 
 export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementPanelProps) {
@@ -131,8 +131,8 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     if (mode === "draft") {
       draftForm.resetFields()
       draftForm.setFieldsValue({
-        period_code: currentMonth,
-        lines: [{ employment_id: undefined, work_date: today, shift_id: undefined }],
+        period_code: businessDate().slice(0, 7),
+        lines: [{ employment_id: undefined, work_date: businessDate(), shift_id: undefined }],
       })
       setDraftResult(null)
     }
@@ -154,11 +154,11 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
     }
     if (mode === "publish") {
       publishForm.resetFields()
-      publishForm.setFieldsValue({ period_code: currentMonth })
+      publishForm.setFieldsValue({ period_code: businessDate().slice(0, 7) })
     }
     if (mode === "swap") {
       swapForm.resetFields()
-      swapForm.setFieldsValue({ work_date: today })
+      swapForm.setFieldsValue({ work_date: businessDate() })
     }
   }
 
@@ -355,7 +355,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...scheduleTypes]}
       locale={{ emptyText: "暂无排班类型" }}
       columns={[
-        { title: "操作", render: (_, row) => canAdmin && <Button type="link" onClick={() => { openModal("type"); setEditingMaster(row); typeForm.setFieldsValue(row) }}>编辑</Button> },
+        { title: "操作", render: (_, row) => canAdmin && <Button type="link" size="small" onClick={() => { openModal("type"); setEditingMaster(row); typeForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 140 },
         { title: "名称", dataIndex: "name" },
         { title: "轮班周期", dataIndex: "requires_shift_cycle", width: 110, render: (value) => value ? "需要" : "不需要" },
@@ -371,7 +371,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
         <Typography.Title level={4}>轮班周期</Typography.Title>
         <Typography.Text type="secondary">周期起始日、周期天数与班次序列；序列长度须与周期天数一致。</Typography.Text>
       </div>
-      {canAdmin && <Button onClick={() => openDrawer("cycle")}>新建轮班周期</Button>}
+      {canAdmin && <Button type="primary" onClick={() => openDrawer("cycle")}>新建轮班周期</Button>}
     </div>
     <Table<ShiftCycle>
       size="small"
@@ -380,7 +380,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...shiftCycles]}
       locale={{ emptyText: "暂无轮班周期" }}
       columns={[
-        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" onClick={() => { openDrawer("cycle"); setEditingMaster(row); cycleForm.setFieldsValue(row) }}>编辑</Button> },
+        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" size="small" onClick={() => { openDrawer("cycle"); setEditingMaster(row); cycleForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 150 },
         { title: "名称", dataIndex: "name" },
         { title: "排班类型", dataIndex: "schedule_type_id", width: 160, render: (value) => scheduleTypes.find((item) => item.id === value)?.name ?? value },
@@ -396,7 +396,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
         <Typography.Title level={4}>弹性窗口</Typography.Title>
         <Typography.Text type="secondary">上下班浮动范围与每日标准工时。</Typography.Text>
       </div>
-      {canAdmin && <Button onClick={() => openDrawer("window")}>新建弹性窗口</Button>}
+      {canAdmin && <Button type="primary" onClick={() => openDrawer("window")}>新建弹性窗口</Button>}
     </div>
     <Table<FlexibleWindow>
       size="small"
@@ -405,7 +405,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       dataSource={[...flexibleWindows]}
       locale={{ emptyText: "暂无弹性窗口" }}
       columns={[
-        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" onClick={() => { openDrawer("window"); setEditingMaster(row); windowForm.setFieldsValue(row) }}>编辑</Button> },
+        { title: "操作", render: (_, row) => canAdmin && row.status === "draft" && <Button type="link" size="small" onClick={() => { openDrawer("window"); setEditingMaster(row); windowForm.setFieldsValue(row) }}>编辑</Button> },
         { title: "代码", dataIndex: "code", width: 150 },
         { title: "名称", dataIndex: "name" },
         { title: "排班类型", dataIndex: "schedule_type_id", width: 160, render: (value) => scheduleTypes.find((item) => item.id === value)?.name ?? value },
@@ -429,7 +429,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
         <Typography.Title level={4}>发布批次</Typography.Title>
         <Typography.Text type="secondary">按期间发布该期间的草稿排班。</Typography.Text>
       </div>
-      {canAdmin && <Button onClick={() => openModal("publish")}>新建发布批次</Button>}
+      {canAdmin && <Button type="primary" onClick={() => openModal("publish")}>新建发布批次</Button>}
     </div>
     <Table<SchedulePublishBatch>
       size="small"
@@ -443,12 +443,12 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
         { title: "区间", width: 200, render: (_value, row) => `${row.period_start} ~ ${row.period_end}` },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "published" ? "success" : "gold"}>{value === "published" ? "已发布" : value === "draft" ? "草稿" : value}</Tag> },
         { title: "发布条数", dataIndex: "published_count", width: 100 },
-        { title: "发布时间", dataIndex: "published_at", width: 200, render: (value) => value ? new Date(value).toLocaleString() : "—" },
+        { title: "发布时间", dataIndex: "published_at", width: 200, render: (value) => value ? businessTimestamp(value) : "—" },
         {
           title: "操作",
           width: 100,
           render: (_value, row) => canAdmin && row.status === "draft"
-            ? <Button type="link" loading={saving} onClick={() => void publishBatch(row)}>发布</Button>
+            ? <Button type="link" size="small" loading={saving} onClick={() => void publishBatch(row)}>发布</Button>
             : null,
         },
       ]}
@@ -459,7 +459,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
         <Typography.Title level={4}>换班记录</Typography.Title>
         <Typography.Text type="secondary">批准后双方当日班次互换。</Typography.Text>
       </div>
-      {canAdmin && <Button onClick={() => openModal("swap")}>新建换班记录</Button>}
+      {canAdmin && <Button type="primary" onClick={() => openModal("swap")}>新建换班记录</Button>}
     </div>
     <Table<ScheduleSwap>
       size="small"
@@ -480,9 +480,9 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
           width: 140,
           render: (_value, row) => canAdmin && row.status === "draft"
             ? (
-              <Space>
-                <Button type="link" loading={saving} onClick={() => void decideSwap(row, "approved")}>批准</Button>
-                <Button type="link" danger loading={saving} onClick={() => void decideSwap(row, "rejected")}>驳回</Button>
+              <Space wrap size={8}>
+                <Button type="link" size="small" loading={saving} onClick={() => void decideSwap(row, "approved")}>批准</Button>
+                <Button type="link" size="small" danger loading={saving} onClick={() => void decideSwap(row, "rejected")}>驳回</Button>
               </Space>
             )
             : null,
@@ -519,7 +519,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       onCancel={() => setModalMode(null)}
     >
       <Form form={publishForm} layout="vertical" requiredMark={false} onFinish={(values) => void createPublishBatch(values)}>
-        <Form.Item label="期间（YYYY-MM）" name="period_code" rules={[{ required: true }]}><Input placeholder={currentMonth} /></Form.Item>
+        <Form.Item label="期间（YYYY-MM）" name="period_code" rules={[{ required: true }]}><Input placeholder={businessDate().slice(0, 7)} /></Form.Item>
         <Form.Item label="排班类型（可选）" name="schedule_type_id"><Select allowClear options={scheduleTypeOptions} /></Form.Item>
       </Form>
     </Modal>
@@ -549,7 +549,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       open={drawerMode === "cycle"}
       onClose={() => { if (!saving) setDrawerMode(null) }}
       footer={(
-        <Space>
+        <Space wrap size={8}>
           <Button disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => cycleForm.submit()}>保存</Button>
         </Space>
@@ -575,7 +575,7 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       open={drawerMode === "window"}
       onClose={() => { if (!saving) setDrawerMode(null) }}
       footer={(
-        <Space>
+        <Space wrap size={8}>
           <Button disabled={saving} onClick={() => setDrawerMode(null)}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => windowForm.submit()}>保存</Button>
         </Space>
@@ -604,19 +604,19 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
       open={drawerMode === "draft"}
       onClose={() => setDrawerMode(null)}
       footer={(
-        <Space>
+        <Space wrap size={8}>
           <Button onClick={() => setDrawerMode(null)}>关闭</Button>
           <Button type="primary" loading={saving} onClick={() => draftForm.submit()}>生成草稿</Button>
         </Space>
       )}
     >
       <Form form={draftForm} layout="vertical" requiredMark={false} onFinish={(values) => void submitDraft(values)}>
-        <Form.Item label="期间（YYYY-MM）" name="period_code" rules={[{ required: true }]}><Input placeholder={currentMonth} /></Form.Item>
+        <Form.Item label="期间（YYYY-MM）" name="period_code" rules={[{ required: true }]}><Input placeholder={businessDate().slice(0, 7)} /></Form.Item>
         <Form.List name="lines">
           {(fields, { add, remove }) => (
             <>
               {fields.map((field) => (
-                <Space key={field.key} align="start" size="small">
+                <Space key={field.key} wrap align="start" size={8}>
                   <Form.Item name={[field.name, "employment_id"]} rules={[{ required: true, message: "请选择员工" }]}>
                     <Select showSearch optionFilterProp="label" options={employmentOptions} placeholder="员工" style={{ width: 200 }} />
                   </Form.Item>
@@ -626,10 +626,10 @@ export function ScheduleManagementPanel({ token, canAdmin }: ScheduleManagementP
                   <Form.Item name={[field.name, "shift_id"]} rules={[{ required: true, message: "请选择班次" }]}>
                     <Select options={shiftOptions} placeholder="班次" style={{ width: 190 }} />
                   </Form.Item>
-                  <Button type="link" danger onClick={() => remove(field.name)}>删除</Button>
+                  <Button type="link" size="small" danger onClick={() => remove(field.name)}>删除</Button>
                 </Space>
               ))}
-              <Button type="dashed" onClick={() => add({ work_date: today })}>添加明细</Button>
+              <Button type="dashed" onClick={() => add({ work_date: businessDate() })}>添加明细</Button>
             </>
           )}
         </Form.List>

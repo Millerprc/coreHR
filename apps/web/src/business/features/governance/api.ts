@@ -1,7 +1,7 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-import { apiDownload, apiRequest } from "../../client"
+import { apiDownload, apiRequest, ApiClientError } from "../../client"
 import type { CsvImportRow } from "./csv"
 import type {
   ImportBatch,
@@ -13,6 +13,17 @@ import type {
 
 
 export const governanceApi = {
+  // EXCEL-OPTIONS-20261201: binary workbook is parsed by the bounded local API, not a new browser library.
+  excelTemplate(token: string, entityType: ImportEntityType) {
+    return apiDownload(`/api/v1/governance/import-templates/${entityType}/excel`, token)
+  },
+  async readExcel(token: string, entityType: ImportEntityType, file: File): Promise<string> {
+    const response = await fetch(`/api/v1/governance/import-templates/${entityType}/read-excel`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" }, body: file,
+    })
+    if (!response.ok) throw new ApiClientError(response, await response.json().catch(() => null))
+    return (await response.json() as { csv: string }).csv
+  },
   exportCurrent(token: string, entityType: ExportEntityType) {
     return apiDownload(`/api/v1/governance/exports/${entityType}`, token)
   },

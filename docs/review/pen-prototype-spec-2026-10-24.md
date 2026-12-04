@@ -1,5 +1,7 @@
 # coreHR Pencil 原型设计说明（v1.1）
 
+> 本文的画板数量、预览与签字仅对应 10 月批次，后续新增设计按[画板登记](pen-artboard-registry.json)逐项评审。
+
 > 状态：`PROTOTYPE_APPROVED`（2026-10-24 产品决策人签字）
 > 日期：2026-10-24
 > 源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）

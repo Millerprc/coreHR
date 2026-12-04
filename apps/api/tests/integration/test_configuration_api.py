@@ -251,14 +251,17 @@ async def test_unused_dictionary_and_item_codes_are_editable(business_client, ad
     assert duplicate.status_code == 201 and conflict.status_code == 409
 
 
-async def test_reserved_dictionary_string_contracts_cannot_be_renamed(business_client, admin_token):
+async def test_reserved_dictionary_identity_but_unused_employee_type_can_be_renamed(business_client, admin_token):
     dictionary = await _create_dictionary(business_client, admin_token, code="EMPLOYEE_TYPE", name="人员类型")
     path = f"/api/v1/configuration/dictionaries/{dictionary['id']}"
     changed = await business_client.patch(path, headers=_auth(admin_token), json={"code": "UNSAFE"})
     assert changed.status_code == 409
     row = await business_client.post(path+"/items", headers=_auth(admin_token), json={"code": "STAFF", "name": "正式员工"})
     item_path = f"/api/v1/configuration/dictionary-items/{row.json()['id']}"
-    assert (await business_client.patch(item_path, headers=_auth(admin_token), json={"code": "UNSAFE"})).status_code == 409
+    # PEOPLE-DICT-20261201: protect the dictionary identity, not every unused item.
+    renamed = await business_client.patch(item_path, headers=_auth(admin_token), json={"code": "UNSAFE"})
+    assert renamed.status_code == 200
+    assert renamed.json()["code"] == "UNSAFE"
     assert (await business_client.patch(item_path, headers=_auth(admin_token), json={"name": "正式"})).status_code == 200
 
 

@@ -46,6 +46,7 @@ Python 运行时与标准库：Python Software Foundation License（PSF）。
 | 组件 | 版本 | 许可证 |
 |---|---|---|
 | antd | 6.5.2 | MIT |
+| lucide-react | 0.468.0 | ISC（部分图形源自 Feather）— 完整声明随 Web 包的 third-party/lucide.txt 分发 |
 | react / react-dom | 19.2.0 | MIT |
 | @vitejs/plugin-react | 4.7.0 | MIT |
 | vite | 6.4.3 | MIT |

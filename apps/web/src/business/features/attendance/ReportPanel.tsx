@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Descriptions, Drawer, Form, Input, Modal, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useState } from "react"
 
@@ -38,8 +40,6 @@ interface CalculationTaskView {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
-const currentMonth = `${today.slice(0, 7)}-01`
 
 /** 计算任务状态轮询间隔（毫秒）。 */
 const TASK_POLL_INTERVAL_MS = 2000
@@ -286,10 +286,10 @@ export function ReportPanel({ token, canAdmin }: ReportPanelProps) {
       { title: "早退", dataIndex: "early_leave_minutes", width: 80, render: (value) => `${value}分` },
       { title: "异常", dataIndex: "exception_codes", render: (values: readonly string[]) => values.length ? <Space wrap>{values.map((value) => <Tag color="error" key={value}>{value}</Tag>)}</Space> : "—" },
       { title: "版本", dataIndex: "version", width: 70, render: (value) => `v${value}` },
-      { title: "操作", width: 80, render: (_value, row) => <Button type="link" onClick={() => setDetail(row)}>证据</Button> },
+      { title: "操作", width: 80, render: (_value, row) => <Button type="link" size="small" onClick={() => setDetail(row)}>证据</Button> },
     ]} />
 
-    <div className="panel-heading"><div><Typography.Title level={4}>考勤月报</Typography.Title><Typography.Text type="secondary">月报由当前日报聚合；缺失日报的有效排班会先自动计算。</Typography.Text></div>{canAdmin && <Button onClick={() => setMonthlyOpen(true)}>计算月报</Button>}</div>
+    <div className="panel-heading"><div><Typography.Title level={4}>考勤月报</Typography.Title><Typography.Text type="secondary">月报由当前日报聚合；缺失日报的有效排班会先自动计算。</Typography.Text></div>{canAdmin && <Button type="primary" onClick={() => setMonthlyOpen(true)}>计算月报</Button>}</div>
     <Table size="small" loading={loading} rowKey="id" dataSource={[...monthlyResults]} columns={[
       { title: "员工", dataIndex: "employment_id", render: (value) => employmentName(value) },
       { title: "月份", dataIndex: "period_month", width: 110, render: (value) => value.slice(0, 7) },
@@ -313,7 +313,7 @@ export function ReportPanel({ token, canAdmin }: ReportPanelProps) {
           employmentIds={dailyScopeIds}
           onChange={(scope, employmentIds) => { setDailyScope(scope); setDailyScopeIds(employmentIds) }}
         />
-        <Form.Item label="工作日期" name="work_date" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+        <Form.Item label="工作日期" name="work_date" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
         <Form.Item label="计算原因" name="reason" initialValue="主管理员手工计算" rules={[{ required: true }]}><Input /></Form.Item>
       </Form>
     </Modal>
@@ -327,7 +327,7 @@ export function ReportPanel({ token, canAdmin }: ReportPanelProps) {
           employmentIds={monthlyScopeIds}
           onChange={(scope, employmentIds) => { setMonthlyScope(scope); setMonthlyScopeIds(employmentIds) }}
         />
-        <Form.Item label="月份" name="period_month" initialValue={currentMonth.slice(0, 7)} rules={[{ required: true }]}><Input type="month" /></Form.Item>
+        <Form.Item label="月份" name="period_month" initialValue={businessDate().slice(0, 7)} rules={[{ required: true }]}><Input type="month" /></Form.Item>
         <Form.Item label="计算原因" name="reason" initialValue="主管理员手工汇总" rules={[{ required: true }]}><Input /></Form.Item>
       </Form>
     </Modal>

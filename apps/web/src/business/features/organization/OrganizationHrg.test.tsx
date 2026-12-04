@@ -10,6 +10,40 @@ afterEach(() => vi.restoreAllMocks())
 const people = [1, 2, 3, 4].map((n) => ({ id: `p${n}`, display_name: `合成HRG${n}` }))
 const types = [{ id: "kind", code: "DEPT", name: "部门", is_active: true, sort_order: 1 }]
 
+it("validates the three-person department leader limit", async () => {
+  const onSave = vi.fn()
+  render(<OrganizationInlineEditor mode="edit" initial={{ name: "部门", organization_type_id: "kind", effective_date: "2026-01-01", leader_person_ids: people.map((p) => p.id), hrg_person_ids: [] }} types={types} organizations={[]} people={people} legalEntities={[]} saving={false} error={null} onSave={onSave} onCancel={vi.fn()} />)
+  fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }))
+  expect(await screen.findByText("部门负责人最多选择三人")).toBeInTheDocument()
+  expect(onSave).not.toHaveBeenCalled()
+})
+
+it("creates an organization with three roster-selected leaders", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ items: people, total: 4 })))
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  render(<OrganizationVersionDrawer token="synthetic" open mode="create" current={null} types={types} organizations={[]} saving={false} onClose={vi.fn()} onSave={onSave} />)
+  await waitFor(() => expect(screen.getByRole("button", { name: /保\s*存/ })).toBeEnabled())
+  fireEvent.change(screen.getByLabelText("组织名称"), { target: { value: "合成部门" } })
+  fireEvent.mouseDown(screen.getByLabelText("组织类型"))
+  fireEvent.click(await screen.findByText("部门 (DEPT)"))
+  const input = screen.getByLabelText("部门负责人（最多三人）")
+  fireEvent.mouseDown(input)
+  for (const n of [1, 2, 3]) fireEvent.click(await screen.findByText(`合成HRG${n} (p${n})`))
+  fireEvent.change(screen.getByLabelText("生效日期"), { target: { value: "2026-12-01" } })
+  fireEvent.change(screen.getByLabelText("变更原因"), { target: { value: "设立部门" } })
+  fireEvent.submit(screen.getByLabelText("变更原因").closest("form")!)
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ leader_person_ids: ["p1", "p2", "p3"], hrg_person_ids: [] })))
+})
+
+it("saves an explicit leader clear independently of HRG", async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  render(<OrganizationInlineEditor mode="change" initial={{ name: "部门", organization_type_id: "kind", effective_date: "2099-01-01", change_reason: "调整负责人", leader_person_ids: ["p1"], hrg_person_ids: ["p2"] }} types={types} organizations={[]} people={people} legalEntities={[]} saving={false} error={null} onSave={onSave} onCancel={vi.fn()} />)
+  const input = screen.getByLabelText("部门负责人（最多三人）")
+  fireEvent.mouseDown(input.closest(".ant-form-item")!.querySelector(".ant-select-clear")!)
+  fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }))
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ leader_person_ids: [], __leaderTouched: true, hrg_person_ids: ["p2"], __hrgTouched: false })))
+})
+
 it("validates the three-person HRG limit separately from leaders", async () => {
   const onSave = vi.fn()
   render(<OrganizationInlineEditor mode="edit" initial={{ name: "部门", organization_type_id: "kind", effective_date: "2026-01-01", leader_person_ids: [], hrg_person_ids: people.map((p) => p.id) }} types={types} organizations={[]} people={people} legalEntities={[]} saving={false} error={null} onSave={onSave} onCancel={vi.fn()} />)
@@ -52,5 +86,6 @@ it("preserves target-date HRG when the legacy version drawer does not edit it", 
   fireEvent.submit(screen.getByLabelText("变更原因").closest("form")!)
   await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
   expect(onSave.mock.calls[0][0]).not.toHaveProperty("hrg_person_ids")
+  expect(onSave.mock.calls[0][0]).not.toHaveProperty("leader_person_ids")
   expect(organizationApi.relations).toHaveBeenLastCalledWith("synthetic", "org", "2099-01-01")
 })

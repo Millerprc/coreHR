@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate, businessTimestamp } from "../../../shared/businessDate"
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useState } from "react"
 
@@ -25,7 +27,6 @@ interface FreezeFormValues {
 }
 
 
-const currentMonth = new Date().toISOString().slice(0, 7)
 
 
 function monthEnd(month: string): string {
@@ -66,7 +67,7 @@ export function PeriodFreezePanel({ token, canAdmin }: PeriodFreezePanelProps) {
     form.resetFields()
     form.setFieldsValue({
       freeze_type: "monthly",
-      period_month: currentMonth,
+      period_month: businessDate().slice(0, 7),
       reason: "月结确认后冻结考勤结果",
     })
     setFreezeType("monthly")
@@ -140,13 +141,13 @@ export function PeriodFreezePanel({ token, canAdmin }: PeriodFreezePanelProps) {
         { title: "开始日期", dataIndex: "date_from", width: 120 },
         { title: "结束日期", dataIndex: "date_to", width: 120 },
         { title: "原因", dataIndex: "reason" },
-        { title: "冻结时间", dataIndex: "frozen_at", width: 180, render: (value) => new Date(value).toLocaleString("zh-CN") },
+        { title: "冻结时间", dataIndex: "frozen_at", width: 180, render: (value) => businessTimestamp(value) },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "error" : "default"}>{value === "active" ? "冻结中" : "已解冻"}</Tag> },
         {
           title: "操作",
           width: 100,
           render: (_value, item) => canAdmin && item.status === "active"
-            ? <Button type="link" onClick={() => { releaseForm.resetFields(); setReleaseError(null); setReleaseTarget(item) }}>解冻</Button>
+            ? <Button type="link" size="small" onClick={() => { releaseForm.resetFields(); setReleaseError(null); setReleaseTarget(item) }}>解冻</Button>
             : "—",
         },
       ]}

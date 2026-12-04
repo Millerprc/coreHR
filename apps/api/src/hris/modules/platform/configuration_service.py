@@ -3,12 +3,14 @@
 
 from datetime import UTC, datetime
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.errors import ApiError
+from hris.core.config import get_settings
 from hris.modules.platform.configuration_schemas import (
     DictionaryCreate,
     DictionaryUpdate,
@@ -17,12 +19,21 @@ from hris.modules.platform.configuration_schemas import (
 )
 from hris.modules.platform.models import DataDictionary, DataDictionaryItem
 from hris.modules.platform.import_models import ImportBatchRow
-from hris.modules.workforce.models import AuditLog
+from hris.modules.workforce.models import AuditLog, Employment, OccupancyRule, HrEvent, RecruitmentRequest
+from hris.modules.workflow.models import ApplicationHireConversion, JobApplication
 
 
 class ConfigurationService:
     # EDIT-UNUSED-20261126: these identifiers are contracts, not ordinary user codes.
-    RESERVED_CODES = {"PERSON_LABEL_LIBRARY", "EMPLOYEE_TYPE"}
+    ATS_CODES = {"RECRUITMENT_TYPE", "RECRUITMENT_SOURCE", "RECRUITMENT_STAGE", "CAMPUS_BATCH", "WORK_LOCATION"}
+    ATS_BUILTINS = {
+        "WORK_LOCATION": set(),
+        "CAMPUS_BATCH": set(),  # 批次由专用入口维护，编号不可改。
+        "RECRUITMENT_TYPE": {"CAMPUS", "SOCIAL", "REFERRAL", "INTERNAL"},
+        "RECRUITMENT_SOURCE": {"PLATFORM", "WEBSITE", "WECHAT", "EMAIL"},
+        "RECRUITMENT_STAGE": {"APPLIED", "SCREENING", "INTERVIEW", "OFFER", "PENDING_START"},
+    }
+    RESERVED_CODES = {"PERSON_LABEL_LIBRARY", "EMPLOYEE_TYPE"} | ATS_CODES
     def __init__(
         self,
         session: AsyncSession,
@@ -35,6 +46,8 @@ class ConfigurationService:
         self._trace_id = trace_id
 
     async def create_dictionary(self, payload: DictionaryCreate) -> DataDictionary:
+        # PEOPLE-DICT-20261201: same serialization for generic and employee-type creation.
+        await self._lock_structure()
         existing = await self._session.scalar(
             select(DataDictionary).where(DataDictionary.code == payload.code)
         )
@@ -153,10 +166,19 @@ class ConfigurationService:
         self,
         dictionary_id: UUID,
         payload: DictionaryItemCreate,
+        *,
+        campus_window: bool = False,
     ) -> DataDictionaryItem:
         # EDIT-UNUSED-20261126: lock before reading the parent's current level.
         await self._lock_structure()
         dictionary = await self.get_dictionary(dictionary_id)
+        if not campus_window:
+            self._require_batch_editor(dictionary)
+        # PEOPLE-DICT-20261201: generic dictionary entry points share the personnel code limit.
+        if dictionary.code in self.ATS_CODES and (payload.parent_item_id or len(payload.code) > 50):
+            raise ApiError(status_code=422, code="ATS_ITEM_INVALID", message="招聘资料不设上级，编号限 50 位")
+        if dictionary.code == "EMPLOYEE_TYPE" and len(payload.code) > 50:
+            raise ApiError(status_code=422, code="EMPLOYEE_TYPE_CODE_TOO_LONG", message="员工类型编号不能超过50个字符")
         if not dictionary.is_active:
             raise ApiError(
                 status_code=422,
@@ -218,6 +240,7 @@ class ConfigurationService:
     ) -> DataDictionaryItem:
         await self._lock_structure()
         item = await self._get_item(item_id)
+        self._require_batch_editor(await self.get_dictionary(item.dictionary_id))
         before = self._item_audit_payload(item)
         changes = payload.model_dump(exclude_unset=True)
 
@@ -226,10 +249,23 @@ class ConfigurationService:
         structural = any(key in changes and changes[key] != getattr(item, key) for key in ("code", "parent_item_id", "sort_order"))
         if structural:
             dictionary = await self.get_dictionary(item.dictionary_id)
+            # PEOPLE-DICT-20261201: prevent generic edits from bypassing the employment field limit.
+            if dictionary.code == "EMPLOYEE_TYPE" and len(changes.get("code", item.code)) > 50:
+                raise ApiError(status_code=422, code="EMPLOYEE_TYPE_CODE_TOO_LONG", message="员工类型编号不能超过50个字符")
             child = await self._session.scalar(select(DataDictionaryItem.id).where(DataDictionaryItem.parent_item_id == item.id).limit(1))
             imported = await self._session.scalar(select(ImportBatchRow.id).where(or_(ImportBatchRow.target_id == item.id,
                 (ImportBatchRow.payload["dictionary_code"].as_string() == dictionary.code) & or_(ImportBatchRow.payload["code"].as_string() == item.code, ImportBatchRow.payload["parent_item_code"].as_string() == item.code))).limit(1))
-            if dictionary.source != "manual" or dictionary.code in self.RESERVED_CODES or child or imported:
+            if dictionary.code == "EMPLOYEE_TYPE":
+                await self._check_employee_type_references(item, historical=True)
+            if dictionary.code in self.ATS_CODES:
+                if changes.get("parent_item_id") or len(changes.get("code", item.code)) > 50:
+                    raise ApiError(status_code=422, code="ATS_ITEM_INVALID", message="招聘资料不设上级，编号限 50 位")
+                if changes.get("code", item.code) != item.code:
+                    if item.code in self.ATS_BUILTINS[dictionary.code]:
+                        raise ApiError(status_code=409, code="ATS_CODE_RESERVED", message="内置招聘资料的编号不能修改")
+                    await self._check_ats_references(dictionary.code, item.code, historical=True)
+            reserved = dictionary.code not in self.ATS_CODES and (dictionary.source != "manual" or (dictionary.code in self.RESERVED_CODES and dictionary.code != "EMPLOYEE_TYPE"))
+            if reserved or child or imported:
                 raise ApiError(status_code=409, code="DICTIONARY_ITEM_IN_USE", message="系统保留或已引用字典项仅允许修改名称和说明，不能改编号、父级或排序")
         if "code" in changes and changes["code"] != item.code:
             duplicate = await self._session.scalar(select(DataDictionaryItem.id).where(DataDictionaryItem.dictionary_id == item.dictionary_id, DataDictionaryItem.code == changes["code"]).limit(1))
@@ -273,9 +309,13 @@ class ConfigurationService:
         item_id: UUID,
         reason: str,
     ) -> DataDictionaryItem:
+        await self._lock_structure()
         item = await self._get_item(item_id)
+        self._require_batch_editor(await self.get_dictionary(item.dictionary_id))
         if not item.is_active:
             return item
+        await self._check_employee_type_references(item, historical=False)
+        await self._check_ats_references((await self.get_dictionary(item.dictionary_id)).code, item.code, historical=False)
         before = self._item_audit_payload(item)
         active_child = await self._session.scalar(
             select(DataDictionaryItem.id).where(
@@ -302,6 +342,71 @@ class ConfigurationService:
             after=self._item_audit_payload(item),
         )
         return item
+
+    async def _check_ats_references(self, category: str, code: str, *, historical: bool) -> None:
+        # 招聘与平台入口共用引用保护，不能从通用字典绕开。
+        if category in {"RECRUITMENT_TYPE", "CAMPUS_BATCH"}:
+            column = RecruitmentRequest.campus_batch_code if category == "CAMPUS_BATCH" else RecruitmentRequest.recruitment_type_code
+            query = select(RecruitmentRequest.id).where(column == code)
+            if not historical:
+                query = query.where(RecruitmentRequest.status.not_in(("closed", "cancelled")))
+        elif category == "WORK_LOCATION":
+            from hris.modules.workforce.assignment_work_locations import people_location_referenced
+            if await people_location_referenced(self._session, code, historical=historical):
+                raise ApiError(status_code=409, code="WORK_LOCATION_IN_USE", message="工作地已被员工任职引用")
+            query = select(RecruitmentRequest.id).where(RecruitmentRequest.work_location_codes.any(code))
+            if not historical:
+                query = query.where(RecruitmentRequest.status.not_in(("closed","cancelled")))
+        elif category == "RECRUITMENT_STAGE":
+            status = {"APPLIED": "active", "SCREENING": "screening", "INTERVIEW": "interview", "OFFER": "offer", "PENDING_START": "hired"}.get(code)
+            query = select(JobApplication.id).where(JobApplication.status == status)
+        else:
+            return
+        if await self._session.scalar(query.limit(1)):
+            raise ApiError(status_code=409, code="ATS_ITEM_REFERENCED", message="招聘资料已被引用，不能改编号或禁用")
+
+    async def _check_employee_type_references(self, item: DataDictionaryItem, *, historical: bool) -> None:
+        # PEOPLE-DICT-20261201: generic dictionary UI cannot bypass employee references.
+        dictionary = await self.get_dictionary(item.dictionary_id)
+        if dictionary.code != "EMPLOYEE_TYPE":
+            return
+        today = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+        queries = [select(Employment.id).where(Employment.employee_type_code == item.code),
+                   select(OccupancyRule.id).where(OccupancyRule.employee_type_code == item.code),
+                   select(HrEvent.id).where(HrEvent.planned_payload["employee_type_code"].as_string() == item.code),
+                   select(ApplicationHireConversion.id).join(Employment, Employment.id == ApplicationHireConversion.employment_id).where(ApplicationHireConversion.employee_type_code == item.code)]
+        if not historical:
+            queries[0] = queries[0].where(or_(Employment.end_date.is_(None), Employment.end_date >= today))
+            queries[1] = queries[1].where(or_(OccupancyRule.effective_to.is_(None), OccupancyRule.effective_to >= today))
+            # PEOPLE-DICT-20261201: approved events awaiting their effective date use ready.
+            queries[2] = queries[2].where(HrEvent.status.in_(["draft", "pending_approval", "ready", "approved", "scheduled", "failed"]))
+            queries[3] = queries[3].where(or_(Employment.end_date.is_(None), Employment.end_date >= today))
+        for query in queries:
+            if await self._session.scalar(query.limit(1)):
+                raise ApiError(status_code=409, code="EMPLOYEE_TYPE_IN_USE", message="员工类型已被人员、占编规则或人事流程引用，不能修改编号或排序/停用")
+
+    async def activate_item(self, item_id: UUID) -> DataDictionaryItem:
+        await self._lock_structure()
+        item = await self._get_item(item_id)
+        self._require_batch_editor(await self.get_dictionary(item.dictionary_id))
+        dictionary = await self.get_dictionary(item.dictionary_id)
+        if not dictionary.is_active:
+            raise ApiError(status_code=422, code="DICTIONARY_NOT_ACTIVE", message="所属字典未启用")
+        if item.is_active:
+            return item
+        before = self._item_audit_payload(item)
+        item.is_active = True
+        await self._session.flush()
+        await self._session.refresh(item)
+        await self._audit(action="configuration.item.activate", object_type="data_dictionary_item", object_id=item.id,
+                          reason="员工类型启用", before=before, after=self._item_audit_payload(item))
+        return item
+
+    @staticmethod
+    def _require_batch_editor(dictionary):
+        # 批次不能从旧字典接口绕开起止日期、不可变编号和即时停投规则。
+        if dictionary.code == "CAMPUS_BATCH":
+            raise ApiError(status_code=409, code="ATS_BATCH_EDITOR_REQUIRED", message="请在招聘基础资料的校招批次页面维护")
 
     async def _get_item(self, item_id: UUID) -> DataDictionaryItem:
         item = await self._session.get(DataDictionaryItem, item_id)

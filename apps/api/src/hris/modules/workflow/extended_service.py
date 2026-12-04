@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.contracts.workflow import (
@@ -26,9 +26,20 @@ from hris.core.personnel_security import (
 )
 from hris.core.search import like_pattern
 from hris.modules.platform.numbering import next_number
+from hris.modules.platform.models import DataDictionary, DataDictionaryItem
 from hris.modules.workforce.batch_change_models import BATCH_CHANGE_BUSINESS_OBJECT_TYPE
 from hris.modules.workflow.engine import resolve_engine
+from hris.modules.workflow import queries
+from hris.modules.workflow.ats_contact_service import assign_contacts, bound_contacts
+from hris.modules.workflow.ats_message_model import PortalMessage, PUBLIC_STATES
+from hris.modules.workflow.lifecycle_sections import LifecycleSection, section_event_types
+from hris.modules.workflow.legacy_access import (
+    require_legacy_business_object, require_legacy_definition,
+    require_legacy_instance, require_legacy_task,
+)
 from hris.modules.workflow.extended_schemas import (
+    ATSRecruitmentRequestWrite,
+    ApplicationGroup,
     ApplicationHireCreate,
     CandidateCreate,
     CandidateUpdate,
@@ -143,6 +154,7 @@ class LifecycleService:
             contact_payload=payload.contact_payload,
             status="active",
         )
+        await assign_contacts(self._session, candidate, candidate.contact_payload)
         self._session.add(candidate)
         await self._session.flush()
         self._audit(
@@ -208,6 +220,10 @@ class LifecycleService:
         if linked_person_id is not None and await self._session.get(Person, linked_person_id) is None:
             raise ApiError(status_code=404, code="PERSON_NOT_FOUND", message="person not found")
         before = {field: getattr(candidate, field) for field in changes}
+        if "contact_payload" in changes:
+            changes["contact_payload"] = changes["contact_payload"] or {}
+            await assign_contacts(self._session, candidate, changes["contact_payload"],
+                                  *await bound_contacts(self._session, candidate.id))
         for field, value in changes.items():
             setattr(candidate, field, value)
         await self._session.flush()
@@ -217,8 +233,8 @@ class LifecycleService:
             object_type="candidate",
             object_id=candidate.id,
             reason=payload.change_reason,
-            before={field: str(value) if isinstance(value, UUID) else value for field, value in before.items()},
-            after={field: str(value) if isinstance(value, UUID) else value for field, value in changes.items()},
+            before={field: str(value) if isinstance(value, UUID) else value for field, value in before.items() if field != "contact_payload"},
+            after={field: str(value) if isinstance(value, UUID) else value for field, value in changes.items() if field != "contact_payload"},
         )
         return candidate
 
@@ -270,6 +286,53 @@ class LifecycleService:
         )
         return request
 
+    async def write_ats_request(self, payload: ATSRecruitmentRequestWrite, request_id: UUID | None = None,
+                                expected_revision: int | None = None) -> RecruitmentRequest:
+        from hris.modules.workflow.ats_requests import check_change_allowed, snapshot, validate_references
+        from hris.modules.workflow.ats_request_contacts import keep_omitted, validate_contacts
+        before = None
+        if request_id is None:
+            row = RecruitmentRequest(status="draft")
+        else:
+            row = await self._session.get(RecruitmentRequest, request_id, with_for_update=True)
+            if not row or row.recruitment_type_code is None:
+                raise ApiError(status_code=404, code="ATS_REQUEST_NOT_FOUND", message="招聘需求不存在或为旧版单据")
+            if row.status == "published":
+                check_change_allowed(row, expected_revision, payload)
+                before = snapshot(row)
+            elif row.status not in {"draft", "rejected"}:
+                raise ApiError(status_code=409, code="ATS_REQUEST_LOCKED", message="仅草稿和已退回的招聘需求可编辑")
+        if request_id is not None:
+            payload = keep_omitted(payload, row)
+        await validate_contacts(self._session, payload, row)
+        await validate_references(self._session, payload, publishing=row.status == "published")
+        if before is not None:
+            row.revision += 1
+        for field, value in payload.model_dump().items():
+            setattr(row, field, value)
+        if request_id is None:
+            row.request_number = await next_number(self._session, sequence_code="RECRUITMENT_REQUEST_NUMBER",
+                                                    width=8, max_value=99999999, prefix="R")
+            self._session.add(row)
+        await self._session.flush()
+        self._audit(action="create" if request_id is None else "edit", object_type="recruitment_request",
+                    object_id=row.id, before=before, after=snapshot(row) if before else {"request_number": row.request_number, "status": row.status})
+        return row
+
+    async def publish_ats_request(self, request_id: UUID) -> RecruitmentRequest:
+        from hris.modules.workflow.ats_requests import validate_references
+        row = await self._session.get(RecruitmentRequest, request_id, with_for_update=True)
+        if not row or row.recruitment_type_code is None:
+            raise ApiError(status_code=404, code="ATS_REQUEST_NOT_FOUND", message="招聘需求不存在或为旧版单据")
+        if row.status != "approved" or row.bpms_submission_id is None:
+            raise ApiError(status_code=409, code="ATS_APPROVAL_REQUIRED", message="仅已完成招聘审批的需求可以发布")
+        await validate_references(self._session, row, publishing=True)
+        row.status, row.published_at = "published", datetime.now(UTC)
+        self._audit(action="publish", object_type="recruitment_request", object_id=row.id,
+                    before={"status": "approved"}, after={"status": "published"})
+        await self._session.flush()
+        return row
+
     async def get_recruitment_request(self, request_id: UUID) -> RecruitmentRequest:
         recruitment_request = await self._session.get(RecruitmentRequest, request_id)
         if recruitment_request is None:
@@ -320,6 +383,8 @@ class LifecycleService:
         )
         if recruitment_request is None:
             raise ApiError(status_code=404, code="RECRUITMENT_NOT_FOUND", message="招聘需求不存在")
+        if recruitment_request.recruitment_type_code is not None:
+            raise ApiError(status_code=409, code="ATS_WORKFLOW_REQUIRED", message="新版招聘需求不能从旧版入口修改或审批")
         changes = payload.model_dump(exclude={"change_reason"}, exclude_unset=True)
         next_status = changes.get("status")
         allowed_transitions = {
@@ -384,26 +449,114 @@ class LifecycleService:
         )
         return recruitment_request
 
+    # ATS：暂停是跨职位的办理限制，不覆盖各应聘原来的阶段。面试通过进入 Offer 不解锁。
+    # 确认录用不是面试失败，也不自动恢复同轮的其他应聘。
+    @staticmethod
+    def _interview_owner_predicate():
+        # 已录用但仍待到岗/在职，不因接受 Offer 放开其余应聘；过去已离职的录用不永久占位。
+        day = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+        current_hire = select(ApplicationHireConversion.id).join(
+            Employment, Employment.id == ApplicationHireConversion.employment_id
+        ).where(ApplicationHireConversion.application_id == JobApplication.id,
+                Employment.status.in_(("pending_start", "active")),
+                or_(Employment.end_date.is_(None), Employment.end_date >= day)).exists()
+        return or_(JobApplication.status.in_(("interview", "offer")),
+                   and_(JobApplication.status == "hired", current_hire))
+
+    _stage_codes = {"active": "APPLIED", "screening": "SCREENING", "interview": "INTERVIEW",
+                    "offer": "OFFER", "hired": "PENDING_START"}
+
+    async def _ensure_ats_stage(self, state: str) -> None:
+        code = self._stage_codes.get(state)
+        if not code:
+            return
+        # 与平台字典写锁互斥；未被引用而已禁用的阶段不能再进入。
+        await self._session.execute(text("LOCK TABLE data_dictionary_items IN SHARE MODE"))
+        if not await self._session.scalar(select(DataDictionaryItem.id).join(DataDictionary).where(
+            DataDictionary.code == "RECRUITMENT_STAGE", DataDictionary.is_active.is_(True),
+            DataDictionaryItem.code == code, DataDictionaryItem.is_active.is_(True))):
+            raise ApiError(status_code=409, code="ATS_STAGE_DISABLED", message="目标应聘阶段未启用，请先到招聘基础资料启用")
+
+    async def _check_interview_slot(self, candidate_id: UUID, application_id: UUID | None = None) -> None:
+        blockers = select(JobApplication.id).where(
+            JobApplication.candidate_id == candidate_id, self._interview_owner_predicate())
+        if application_id is not None:
+            blockers = blockers.where(JobApplication.id != application_id)
+        if await self._session.scalar(blockers.limit(1)) is not None:
+            raise ApiError(status_code=409, code="CANDIDATE_INTERVIEW_BUSY",
+                           message="该候选人已有面试、Offer 或录用记录，暂不能投递或推进其他职位")
+
+    async def _mark_paused(self, applications: list[JobApplication]) -> None:
+        if not applications:
+            return
+        owners: dict[UUID, set[UUID]] = {}
+        for candidate_id, app_id in await self._session.execute(select(JobApplication.candidate_id, JobApplication.id)
+                .where(JobApplication.candidate_id.in_({a.candidate_id for a in applications}),
+                       self._interview_owner_predicate())):
+            owners.setdefault(candidate_id, set()).add(app_id)
+        labels = dict((await self._session.execute(select(DataDictionaryItem.code, DataDictionaryItem.name)
+            .join(DataDictionary).where(DataDictionary.code == "RECRUITMENT_STAGE"))).all())
+        for app in applications:
+            app.stage_label = labels.get(self._stage_codes.get(app.status))
+            app.paused = app.status not in ("withdrawn", "rejected", "offer_declined", "hired") and bool(owners.get(app.candidate_id, set()) - {app.id})
+
+    def _notify_candidate(self, candidate_id: UUID, application_id: UUID, title: str, body: str) -> None:
+        # 站内信和业务变更在同一事务写入；不复制操作原因、评语或薪资附件等内部信息。
+        self._session.add(PortalMessage(candidate_id=candidate_id, application_id=application_id, title=title, body=body))
+
+    async def _paused_siblings(self, app: JobApplication) -> set[UUID]:
+        other = JobApplication.__table__.alias("other")
+        owners = select(JobApplication.id).where(JobApplication.candidate_id == app.candidate_id,
+            JobApplication.id != other.c.id, self._interview_owner_predicate()).exists()
+        return set(await self._session.scalars(select(other.c.id).where(other.c.candidate_id == app.candidate_id,
+            other.c.id != app.id, other.c.status.not_in(("withdrawn","rejected","offer_declined","hired")), owners)))
+
     async def create_application(self, payload: JobApplicationCreate) -> JobApplication:
-        if await self._session.get(Candidate, payload.candidate_id) is None:
+        if await self._session.get(Candidate, payload.candidate_id, with_for_update=True) is None:
             raise ApiError(status_code=404, code="CANDIDATE_NOT_FOUND", message="候选人不存在")
-        if await self._session.get(RecruitmentRequest, payload.recruitment_request_id) is None:
+        await self._check_interview_slot(payload.candidate_id)
+        if payload.current_stage in ("interview", "offer", "hired"):
+            raise ApiError(status_code=422, code="APPLICATION_STAGE_INVALID", message="请通过应聘推进进入面试或 Offer")
+        recruitment = await self._session.get(RecruitmentRequest, payload.recruitment_request_id, with_for_update={"read": True})
+        if recruitment is None:
             raise ApiError(status_code=404, code="RECRUITMENT_NOT_FOUND", message="招聘需求不存在")
-        existing = await self._session.scalar(
-            select(JobApplication.id).where(
+        # Match publication lock order (request, then dictionary) during concurrent edits and applications.
+        await self._ensure_ats_stage("active")
+        if recruitment.recruitment_type_code is not None:
+            today = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+            # 未补齐有效期的历史需求也须与 C 端列表一致：拒绝新登记，保留已有应聘。
+            if (recruitment.status != "published" or not recruitment.valid_from or not recruitment.valid_to
+                    or not (recruitment.valid_from <= today <= recruitment.valid_to)):
+                raise ApiError(status_code=409, code="ATS_POSITION_UNAVAILABLE", message="该职位未发布或不在投递有效期内")
+            if recruitment.recruitment_type_code == "CAMPUS":
+                from hris.modules.workflow.ats_campus import active_batch_codes
+                # 单投、批投和管理端补录均复核批次；已创建的应聘不受批次到期影响。
+                if not await self._session.scalar(active_batch_codes(today).where(
+                        DataDictionaryItem.code == recruitment.campus_batch_code)):
+                    raise ApiError(status_code=409, code="ATS_BATCH_INACTIVE", message="该校招批次未开放，不能新增应聘")
+            if recruitment.recruitment_type_code == "INTERNAL":
+                raise ApiError(status_code=409, code="ATS_INTERNAL_ONLY", message="内转须从已验证的在职员工入口办理")
+        # 单投、批投和 HR 登记共用每人每张招聘单的额度；面试独占仍然按人。
+        previous = (await self._session.execute(
+            select(JobApplication.status, JobApplication.attempt_no).where(
                 JobApplication.candidate_id == payload.candidate_id,
-                JobApplication.recruitment_request_id == payload.recruitment_request_id,
+                JobApplication.recruitment_request_id == recruitment.id,
             )
-        )
-        if existing is not None:
-            raise ApiError(status_code=409, code="APPLICATION_EXISTS", message="该应聘记录已存在")
+        )).all()
+        if len(previous) >= 3:
+            raise ApiError(status_code=409, code="APPLICATION_LIMIT_REACHED", message="同一招聘需求最多成功投递 3 次")
+        if any(state != "withdrawn" for state, _ in previous):
+            raise ApiError(status_code=409, code="APPLICATION_EXISTS", message="该招聘需求已有应聘记录，仅主动撤回后可重投")
         application = JobApplication(
             **payload.model_dump(),
+            # 旧规则可能使本单已有第 2 或 3 号记录；不改历史，不重用已占编号。
+            attempt_no=next(i for i in (1, 2, 3) if i not in {n for _, n in previous}),
             status="active",
             offer_payload={},
         )
         self._session.add(application)
         await self._session.flush()
+        self._notify_candidate(application.candidate_id, application.id, "投递成功", "已收到你的职位申请。")
         self._audit(
             action="create",
             object_type="job_application",
@@ -420,7 +573,8 @@ class LifecycleService:
         recruitment_request_id: UUID | None,
         limit: int,
         offset: int,
-    ) -> tuple[list[JobApplication], int]:
+        stage_group: ApplicationGroup = "all",
+    ) -> tuple[list[JobApplication], dict[str, int]]:
         filters = []
         if status is not None:
             filters.append(JobApplication.status == status)
@@ -428,26 +582,37 @@ class LifecycleService:
             filters.append(JobApplication.candidate_id == candidate_id)
         if recruitment_request_id is not None:
             filters.append(JobApplication.recruitment_request_id == recruitment_request_id)
-        total = await self._session.scalar(
-            select(func.count()).select_from(JobApplication).where(*filters)
-        )
+        # 环节卡统计的是过滤范围内的所有投递次数，不随当前页或被点选环节变化。
+        ended = ("rejected", "withdrawn", "offer_declined")
+        counts = dict.fromkeys(("all", "active", "screening", "interview", "offer", "hired", "ended"), 0)
+        for state, n in await self._session.execute(
+            select(JobApplication.status, func.count()).where(*filters).group_by(JobApplication.status)
+        ):
+            counts["all"] += n
+            key = "ended" if state in ended else state
+            if key in counts and key != "all":
+                counts[key] += n
+        if stage_group != "all":
+            filters.append(JobApplication.status.in_(ended) if stage_group == "ended" else JobApplication.status == stage_group)
         items = list(
             (
                 await self._session.scalars(
                     select(JobApplication)
                     .where(*filters)
-                    .order_by(JobApplication.created_at.desc())
+                    .order_by(JobApplication.created_at.desc(), JobApplication.id.desc())
                     .limit(limit)
                     .offset(offset)
                 )
             ).all()
         )
-        return items, total or 0
+        await self._mark_paused(items)
+        return items, counts
 
     async def get_application(self, application_id: UUID) -> JobApplication:
         application = await self._session.get(JobApplication, application_id)
         if application is None:
             raise ApiError(status_code=404, code="APPLICATION_NOT_FOUND", message="application not found")
+        await self._mark_paused([application])
         return application
 
     async def update_application(
@@ -459,11 +624,23 @@ class LifecycleService:
         if application is None:
             raise ApiError(status_code=404, code="APPLICATION_NOT_FOUND", message="application not found")
         changes = payload.model_dump(exclude={"change_reason"}, exclude_unset=True)
+        # 同一候选人的不同应聘共用行锁，避免两位 HR 同时抢占面试名额。
+        await self._session.get(Candidate, application.candidate_id, with_for_update=True)
+        target = changes.get("status", application.status)
+        if target is None:
+            raise ApiError(status_code=422, code="APPLICATION_STATUS_INVALID", message="应聘状态不能为空")
+        if target not in ("withdrawn", "rejected", "offer_declined"):
+            await self._check_interview_slot(application.candidate_id, application.id)
+        if target != application.status:
+            await self._ensure_ats_stage(target)
+        if changes.get("current_stage") in ("interview", "offer") and changes["current_stage"] != target:
+            raise ApiError(status_code=422, code="APPLICATION_STAGE_INVALID", message="阶段须与面试或 Offer 状态一致")
         allowed_transitions = {
             "active": {"active", "screening", "interview", "rejected", "withdrawn"},
             "screening": {"screening", "interview", "rejected", "withdrawn"},
             "interview": {"interview", "offer", "rejected", "withdrawn"},
-            "offer": {"offer", "hired", "rejected", "withdrawn"},
+            "offer": {"offer", "hired", "rejected", "withdrawn", "offer_declined"},
+            "offer_declined": {"offer_declined"},
             "hired": {"hired"},
             "rejected": {"rejected"},
             "withdrawn": {"withdrawn"},
@@ -485,9 +662,25 @@ class LifecycleService:
                 message="application status transition is not allowed",
             )
         before = {field: getattr(application, field) for field in changes}
+        previous = application.status
+        stage_changed = "current_stage" in changes and changes["current_stage"] != application.current_stage
+        owner_changed = (previous in ("interview","offer")) != (target in ("interview","offer"))
+        paused_before = await self._paused_siblings(application) if owner_changed else set()
         for field, value in changes.items():
             setattr(application, field, value)
         await self._session.flush()
+        if previous != target:
+            self._notify_candidate(application.candidate_id, application.id, "应聘进度更新",
+                f"{PUBLIC_STATES[previous]} → {PUBLIC_STATES[target]}")
+        elif stage_changed:
+            # 自定义阶段可能含内部术语，只通知已发生调整，不暴露任意内部文本。
+            self._notify_candidate(application.candidate_id, application.id, "应聘环节调整", "你的应聘环节已更新。")
+        if owner_changed:
+            paused_after = await self._paused_siblings(application)
+            for sibling in paused_after - paused_before:
+                self._notify_candidate(application.candidate_id, sibling, "应聘已暂停", "因其他职位进入面试，本次应聘暂停推进。")
+            for sibling in paused_before - paused_after:
+                self._notify_candidate(application.candidate_id, sibling, "应聘已恢复", "本次应聘可从原有阶段继续推进。")
         self._audit(
             action="update",
             object_type="job_application",
@@ -605,6 +798,8 @@ class LifecycleService:
                 code="CANDIDATE_INACTIVE",
                 message="inactive candidate cannot be hired",
             )
+        await self._check_interview_slot(candidate.id, application.id)
+        await self._ensure_ats_stage("hired")
         recruitment = await self._session.get(
             RecruitmentRequest,
             application.recruitment_request_id,
@@ -615,6 +810,9 @@ class LifecycleService:
                 code="RECRUITMENT_NOT_FOUND",
                 message="recruitment request not found",
             )
+        # ATS 录用须通过预入职审批，旧录用接口不能提前占工号/创建雇佣关系。
+        if recruitment.recruitment_type_code is not None:
+            raise ApiError(status_code=409, code="ATS_PREBOARDING_REQUIRED", message="新版招聘需求请走 Offer 及预入职审批")
         if recruitment.status == "cancelled":
             raise ApiError(
                 status_code=409,
@@ -743,6 +941,7 @@ class LifecycleService:
         )
         self._session.add(conversion)
         await self._session.flush()
+        self._notify_candidate(candidate.id, application.id, "录用确认", "录用已确认，进入待入职阶段。")
         self._audit(
             action="hire",
             object_type="job_application",
@@ -820,6 +1019,8 @@ class LifecycleService:
             legal_entity_id = employment.contract_legal_entity_id
         if legal_entity_id is None and agreement is not None:
             legal_entity_id = agreement.legal_entity_id
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+        await lock_legal_entities(self._session)
         if legal_entity_id is not None and await self._session.get(
             LegalEntity, legal_entity_id
         ) is None:
@@ -837,6 +1038,9 @@ class LifecycleService:
                 message="contract number already exists",
             )
         values = payload.model_dump(exclude={"change_reason"})
+        if legal_entity_id is not None:
+            from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+            await ensure_legal_entity_available(self._session, legal_entity_id, payload.effective_from)
         values["legal_entity_id"] = legal_entity_id
         contract = ContractRecord(
             **values,
@@ -909,6 +1113,11 @@ class LifecycleService:
             raise ApiError(status_code=404, code="CONTRACT_NOT_FOUND", message="contract not found")
         changes = payload.model_dump(exclude={"change_reason"}, exclude_unset=True)
         legal_entity_id = changes.get("legal_entity_id")
+        if legal_entity_id is not None and legal_entity_id != contract.legal_entity_id:
+            from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+            await ensure_legal_entity_available(self._session, legal_entity_id, changes.get("effective_from", contract.effective_from))
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+        await lock_legal_entities(self._session)
         if legal_entity_id is not None and await self._session.get(
             LegalEntity,
             legal_entity_id,
@@ -919,7 +1128,7 @@ class LifecycleService:
                 message="legal entity not found",
             )
         before = {
-            field: value.isoformat() if isinstance(value, date) else value
+            field: value.isoformat() if isinstance(value, date) else str(value) if isinstance(value, UUID) else value
             for field in changes
             for value in [getattr(contract, field)]
         }
@@ -934,7 +1143,7 @@ class LifecycleService:
             reason=payload.change_reason,
             before=before,
             after={
-                field: value.isoformat() if isinstance(value, date) else value
+                field: value.isoformat() if isinstance(value, date) else str(value) if isinstance(value, UUID) else value
                 for field, value in changes.items()
             } | {"version": contract.version},
         )
@@ -1046,6 +1255,8 @@ class LifecycleService:
         return processed
 
     async def publish_workflow(self, definition_id: UUID) -> tuple[int, str]:
+        # BPMS-ACTIVATE-20261201: legacy writes must not alter immutable BPMS definitions.
+        await require_legacy_definition(self._session, definition_id)
         definition = await self._session.get(WorkflowDefinition, definition_id, with_for_update=True)
         if definition is None:
             raise ApiError(status_code=404, code="WORKFLOW_NOT_FOUND", message="流程定义不存在")
@@ -1079,6 +1290,10 @@ class LifecycleService:
         公开仓模式下 Demo 引擎统一拒绝（403 / `code=LICENSE_REQUIRED`）。
         """
 
+        await require_legacy_definition(self._session, payload.workflow_definition_id)
+        await require_legacy_business_object(
+            self._session, payload.business_object_type, payload.business_object_id,
+        )
         return await self.engine.start_workflow(
             WorkflowStartCommand(
                 workflow_definition_id=payload.workflow_definition_id,
@@ -1097,10 +1312,13 @@ class LifecycleService:
     ) -> tuple[list[WorkflowInstance], int]:
         """流程实例列表（读路径：与商业版共用同一份查询代码）。"""
 
-        return await self.engine.list_instances(
+        # BPMS-ACTIVATE-20261201: full runtime context is only returned through BPMS filtering.
+        return await queries.list_instances(
+            self._session,
             status=status,
             limit=limit,
             offset=offset,
+            legacy_only=True,
         )
 
     async def workflow_instance_detail(
@@ -1109,6 +1327,7 @@ class LifecycleService:
     ) -> tuple[WorkflowInstance, list[WorkflowTask]]:
         """流程实例详情（读路径：与商业版共用同一份查询代码）。"""
 
+        await require_legacy_instance(self._session, instance_id)
         return await self.engine.get_instance_detail(instance_id)
 
     async def list_workflow_tasks(
@@ -1121,11 +1340,13 @@ class LifecycleService:
     ) -> tuple[list[WorkflowTask], int]:
         """审批任务列表（读路径：与商业版共用同一份查询代码）。"""
 
-        return await self.engine.list_tasks(
+        return await queries.list_tasks(
+            self._session,
             status=status,
             assignee_ref=assignee_ref,
             limit=limit,
             offset=offset,
+            legacy_only=True,
         )
 
     async def decide_workflow_task(
@@ -1139,6 +1360,7 @@ class LifecycleService:
         三种语义在接口层就是分开的。
         """
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.decide_task(
             task_id,
             WorkflowDecisionCommand(
@@ -1152,6 +1374,7 @@ class LifecycleService:
         task_id: UUID,
         comment: str | None = None,
     ) -> WorkflowTask:
+        await require_legacy_task(self._session, task_id)
         return await self.engine.approve_task(task_id, comment=comment)
 
     async def reject_workflow_task(
@@ -1159,6 +1382,7 @@ class LifecycleService:
         task_id: UUID,
         comment: str | None = None,
     ) -> WorkflowTask:
+        await require_legacy_task(self._session, task_id)
         return await self.engine.reject_task(task_id, comment=comment)
 
     async def rollback_workflow_task(
@@ -1168,6 +1392,7 @@ class LifecycleService:
     ) -> WorkflowTask:
         """撤销：终止流程，实例落到「已撤销」，与驳回的「已驳回」不是同一个终态。"""
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.rollback_task(task_id, comment=comment)
 
     async def cancel_workflow_task(
@@ -1177,6 +1402,7 @@ class LifecycleService:
     ) -> WorkflowTask:
         """取消：终止流程，实例落到「已取消」。"""
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.cancel_task(task_id, comment=comment)
 
     async def transfer_workflow_task(
@@ -1189,6 +1415,7 @@ class LifecycleService:
     ) -> WorkflowTask:
         """转办：把当前任务改派给其他办理人，节点不变。"""
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.transfer_task(
             task_id,
             assignee_type=assignee_type,
@@ -1206,6 +1433,7 @@ class LifecycleService:
     ) -> WorkflowTask:
         """加签：在当前节点追加审批人，节点不变。"""
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.add_sign_task(
             task_id,
             assignee_type=assignee_type,
@@ -1220,6 +1448,7 @@ class LifecycleService:
     ) -> WorkflowTask:
         """退回：回到上一个审批节点，实例落到「已退回」。"""
 
+        await require_legacy_task(self._session, task_id)
         return await self.engine.return_task(task_id, comment=comment)
 
     async def list_workflow_transitions(
@@ -1231,6 +1460,7 @@ class LifecycleService:
     ) -> tuple[list[WorkflowTransition], int]:
         """流转历史（读路径：与商业版共用同一份查询代码）。"""
 
+        await require_legacy_instance(self._session, instance_id)
         return await self.engine.list_transitions(
             instance_id,
             limit=limit,
@@ -1245,6 +1475,7 @@ class LifecycleService:
     ) -> tuple[WorkflowInstance, list[NodeDwellStat]]:
         """节点停留统计（读路径：与商业版共用同一份查询代码）。"""
 
+        await require_legacy_instance(self._session, instance_id)
         return await self.engine.get_node_dwell(instance_id, node_code=node_code)
 
     async def on_workflow_finished(
@@ -1297,11 +1528,22 @@ class LifecycleService:
         return datetime.now(ZoneInfo(get_settings().business_timezone)).date()
 
     async def _validate_hr_event(self, payload: HrEventCreate) -> None:
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+        await lock_legal_entities(self._session)
         # EDIT-UNUSED-20261126: ordinary and batch events can hold job references
         # in JSON before execution; coordinate validation with position edits.
         await ExtendedWorkforceService(
             self._session, actor_id=self._actor_id, trace_id=self._trace_id,
         )._lock_job_architecture()
+        # BPMS-20261201: lifecycle composites validate their own object/command contract.
+        from hris.modules.workflow.lifecycle_scenarios import COMPOSITE_EVENTS, validate_composite
+        if payload.event_type in COMPOSITE_EVENTS:
+            await validate_composite(self._session, payload)
+            return
+        if payload.event_type == "CONTRACT_SIGNING":
+            from hris.modules.workflow.contract_scenarios import validate_contract_signing_event
+            await validate_contract_signing_event(self._session, payload)
+            return
         employment_events = {
             "ONBOARDING",
             "CONFIRMATION",
@@ -1337,6 +1579,16 @@ class LifecycleService:
                     code="EMPLOYMENT_NOT_FOUND",
                     message="employment not found",
                 )
+            from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+            for field in ("contract_legal_entity_id", "payroll_legal_entity_id", "social_insurance_legal_entity_id", "tax_legal_entity_id"):
+                value = payload.planned_payload.get(field)
+                if value is not None:
+                    try:
+                        legal_id = UUID(str(value))
+                    except (TypeError, ValueError) as exc:
+                        raise ApiError(status_code=422, code="LEGAL_ENTITY_INVALID", message="法人主体ID格式无效") from exc
+                    if legal_id != getattr(employment, field):
+                        await ensure_legal_entity_available(self._session, legal_id, payload.effective_date)
             if payload.event_type == "ONBOARDING":
                 if employment.status != "pending_start":
                     raise ApiError(
@@ -1427,6 +1679,13 @@ class LifecycleService:
             )
         planned = payload.planned_payload
         legal_entity_id = planned.get("legal_entity_id")
+        if payload.event_type == "CONTRACT_RENEWAL":
+            legal_entity_id = legal_entity_id or contract.legal_entity_id
+        if legal_entity_id is not None and (payload.event_type == "CONTRACT_RENEWAL" or UUID(str(legal_entity_id)) != contract.legal_entity_id):
+            from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+            await ensure_legal_entity_available(self._session, UUID(str(legal_entity_id)), payload.effective_date)
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+        await lock_legal_entities(self._session)
         if legal_entity_id is not None and await self._session.get(
             LegalEntity,
             UUID(str(legal_entity_id)),
@@ -1554,6 +1813,12 @@ class LifecycleService:
         changes: dict[str, Any]
         if event.event_type.startswith("ROLLBACK_"):
             changes = dict(event.planned_payload)
+            # BPMS-20261201: restore only the relations closed by this termination.
+            closed = changes.pop("_closed_relations", None)
+            closed_at = changes.pop("_closed_at", None)
+            if closed is not None:
+                from hris.modules.workflow.lifecycle_scenarios import restore_closed_relations
+                await restore_closed_relations(self._session, closed, date.fromisoformat(closed_at))
         elif event_type == "ONBOARDING":
             if employment.status != "pending_start":
                 raise ApiError(
@@ -1570,6 +1835,12 @@ class LifecycleService:
                 "end_date": event.effective_date,
                 "end_reason_code": event.planned_payload.get("end_reason_code"),
             }
+            if event.planned_payload.get("scenario") == "termination":
+                from hris.modules.workflow.lifecycle_scenarios import close_employment_relations
+                before["_closed_relations"] = await close_employment_relations(
+                    self._session, employment.id, event.effective_date,
+                )
+                before["_closed_at"] = event.effective_date.isoformat()
         elif event_type == "WITHDRAWAL":
             changes = {"status": "withdrawn"}
             if event.effective_date >= employment.planned_start_date:
@@ -1587,6 +1858,12 @@ class LifecycleService:
             "social_insurance_legal_entity_id",
             "tax_legal_entity_id",
         }
+        if not event.event_type.startswith("ROLLBACK_"):
+            from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+            for field in uuid_fields:
+                value = changes.get(field)
+                if value is not None and UUID(str(value)) != getattr(employment, field):
+                    await ensure_legal_entity_available(self._session, UUID(str(value)), event.effective_date)
         for field, value in changes.items():
             if field in date_fields:
                 value = self._date_value(value)
@@ -1832,6 +2109,7 @@ class LifecycleService:
             ContractRecord,
             event.object_id,
             with_for_update=True,
+            populate_existing=True,
         )
         if contract is None:
             raise ApiError(
@@ -1924,6 +2202,10 @@ class LifecycleService:
         event.before_payload = before
         if event_type == "CONTRACT_AMENDMENT":
             changes = dict(event.planned_payload)
+            value = changes.get("legal_entity_id")
+            if value is not None and UUID(str(value)) != contract.legal_entity_id:
+                from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+                await ensure_legal_entity_available(self._session, UUID(str(value)), event.effective_date)
             for field, value in changes.items():
                 if field in {"signed_on", "effective_to"}:
                     value = self._date_value(value)
@@ -1940,6 +2222,16 @@ class LifecycleService:
             contract.version += 1
             actual = self._contract_snapshot(contract)
         elif event_type == "CONTRACT_RENEWAL":
+            # BPMS-20261201 review: two submitted renewals must not fork one predecessor.
+            # Recheck under the predecessor lock after any earlier approval committed.
+            successor_id = await self._session.scalar(select(ContractRecord.id).where(
+                ContractRecord.predecessor_contract_id == contract.id,
+                # A rolled-back renewal retains its audit link but is not a live branch.
+                ContractRecord.status != "cancelled",
+            ).limit(1))
+            if contract.status not in {"active", "expired"} or successor_id is not None:
+                raise ApiError(status_code=409, code="CONTRACT_RENEWAL_SOURCE_CHANGED",
+                    message="原合同已变更或已有续签后继，不能重复续签")
             planned = event.planned_payload
             number = str(planned["contract_number"])
             if await self._session.scalar(
@@ -1951,6 +2243,9 @@ class LifecycleService:
                     message="contract number already exists",
                 )
             legal_entity_id = planned.get("legal_entity_id") or contract.legal_entity_id
+            if legal_entity_id is not None:
+                from hris.modules.workforce.legal_entity_service import ensure_legal_entity_available
+                await ensure_legal_entity_available(self._session, UUID(str(legal_entity_id)), event.effective_date)
             successor = ContractRecord(
                 person_id=contract.person_id,
                 employment_id=contract.employment_id,
@@ -2005,13 +2300,26 @@ class LifecycleService:
 
     async def _execute_hr_event_if_due(self, event: HrEvent, as_of: date | None = None) -> bool:
         process_date = as_of or self._business_today()
-        if event.effective_date > process_date:
-            event.status = "scheduled"
-            return False
         if event.status not in {"ready", "scheduled", "failed"}:
             return False
+        if event.event_type in {"CONTRACT_SIGNING", "CONTRACT_RENEWAL"}:
+            from hris.modules.workflow.contract_scenarios import ensure_contract_simulated_signature
+            await ensure_contract_simulated_signature(self._session, event)
+        # BPMS-20261201: preboarding creates pending records on approval, not on arrival.
+        if event.effective_date > process_date and event.event_type != "PREBOARDING":
+            event.status = "scheduled"
+            return False
         event_type = event.event_type.removeprefix("ROLLBACK_")
-        if event.object_type == "contract":
+        from hris.modules.workflow.lifecycle_scenarios import COMPOSITE_EVENTS, execute_composite
+        if event_type not in COMPOSITE_EVENTS:
+            from hris.modules.workflow.lifecycle_scenarios import validate_standard_event
+            await validate_standard_event(self._session, event)
+        if event_type in COMPOSITE_EVENTS:
+            actual = await execute_composite(self._session, self._actor_id, self._trace_id, event)
+        elif event_type == "CONTRACT_SIGNING":
+            from hris.modules.workflow.contract_scenarios import execute_contract_signing_event
+            actual = await execute_contract_signing_event(self._session, event, self._actor_id, self._trace_id)
+        elif event.object_type == "contract":
             actual = await self._execute_contract_event(event, event_type)
         elif event_type in {
             "ONBOARDING",
@@ -2047,8 +2355,11 @@ class LifecycleService:
         object_id: UUID | None,
         limit: int,
         offset: int,
+        section: LifecycleSection | None = None,
     ) -> tuple[list[HrEvent], int]:
         filters = [HrEvent.status == status] if status else []
+        if section is not None:
+            filters.append(HrEvent.event_type.in_(section_event_types(section)))
         if object_type is not None:
             filters.append(HrEvent.object_type == object_type)
         if object_id is not None:
@@ -2059,7 +2370,7 @@ class LifecycleService:
                 await self._session.scalars(
                     select(HrEvent)
                     .where(*filters)
-                    .order_by(HrEvent.created_at.desc())
+                    .order_by(HrEvent.created_at.desc(), HrEvent.id.desc())
                     .limit(limit)
                     .offset(offset)
                 )
@@ -2076,18 +2387,18 @@ class LifecycleService:
     async def process_due_hr_events(
         self,
         as_of: date | None,
+        *,
+        section: LifecycleSection | None = None,
     ) -> tuple[list[UUID], list[dict[str, str]]]:
         process_date = as_of or self._business_today()
-        event_ids = list(
-            (
-                await self._session.scalars(
-                    select(HrEvent.id).where(
-                        HrEvent.status.in_(("ready", "scheduled", "failed")),
-                        HrEvent.effective_date <= process_date,
-                    )
-                )
-            ).all()
+        query = select(HrEvent.id).where(
+            HrEvent.status.in_(("ready", "scheduled", "failed")),
+            HrEvent.effective_date <= process_date,
         )
+        if section is not None:
+            query = query.where(HrEvent.event_type.in_(section_event_types(section)))
+        query = query.order_by(HrEvent.effective_date, HrEvent.created_at, HrEvent.id)
+        event_ids = list((await self._session.scalars(query)).all())
         processed: list[UUID] = []
         failed: list[dict[str, str]] = []
         for event_id in event_ids:
@@ -2106,6 +2417,8 @@ class LifecycleService:
         return processed, failed
 
     async def create_hr_event(self, payload: HrEventCreate) -> HrEvent:
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+        await lock_legal_entities(self._session)
         checksum = self._hr_event_checksum("create", payload.model_dump(mode="json"))
         if payload.idempotency_key is not None:
             await self._lock_idempotency(payload.idempotency_key)
@@ -2195,6 +2508,11 @@ class LifecycleService:
             raise ApiError(status_code=404, code="HR_EVENT_NOT_FOUND", message="人事事件不存在")
         if original.status != "completed":
             raise ApiError(status_code=409, code="HR_EVENT_NOT_COMPLETED", message="只有已生效的人事事件可以回退")
+        from hris.modules.workflow.lifecycle_scenarios import COMPOSITE_EVENTS
+        if original.event_type in COMPOSITE_EVENTS | {"CONTRACT_SIGNING"}:
+            # Multi-record operations need compensating commands, not generic field replay.
+            raise ApiError(status_code=409, code="HR_EVENT_COMPOSITE_ROLLBACK_UNSUPPORTED",
+                message="该复合事件暂不支持直接回退，请通过更正流程处理，原审计记录保持不变")
         if original.object_type == "contract":
             contract = await self._session.get(
                 ContractRecord,

@@ -16,7 +16,7 @@ organization_versions / job_catalog_versions ...），缺的是对外查询层�
         否则取主档值
 
     组织 / 雇佣 / 任职时点值
-      = 区间化表中 effective_from <= as_of AND (effective_to IS NULL OR effective_to > as_of) 的记录
+      = 区间化表中 effective_from <= as_of AND (effective_to IS NULL OR effective_to >= as_of) 的记录
 
 限制（如实实现，不得理想化）：没被修正过的人，其时点的姓名/证件等于当前值。
 因此本结果是「登记值 + 已生效修正」的合成，不是完整的历史档案快照。
@@ -52,14 +52,12 @@ FIELD_HISTORY_NOTE = (
     "未被修正过的字段等于当前值，本结果不是完整的历史档案快照。"
 )
 
-# Requirement: D-102 — 区间查询口径：effective_from <= as_of AND
-# (effective_to IS NULL OR effective_to > as_of)。
-# 说明：编制域的 _count_people 用的是 effective_to >= as_of，
-# 本功能按决策文档的唯一口径取严格大于，边界日以本口径为准。
+# 2026-12-03：主职调动把新岗生效日前一天记为旧岗最后在任日；
+# 花名册的主职及其组织/职位版本都包含截止日，与通讯录及编制口径一致。
 def interval_filters(model: Any, as_of: date) -> tuple[Any, ...]:
     return (
         model.effective_from <= as_of,
-        or_(model.effective_to.is_(None), model.effective_to > as_of),
+        or_(model.effective_to.is_(None), model.effective_to >= as_of),
     )
 
 
@@ -88,6 +86,7 @@ class HistoricalRosterRow:
     hire_date: date | None
     field_history_available: bool
     corrected_fields: list[str] = field(default_factory=list)
+    work_location_name: str | None = None
 
 
 class HistoricalRosterService:
@@ -105,6 +104,7 @@ class HistoricalRosterService:
         employment_status: str | None,
         limit: int,
         offset: int,
+        person_id: UUID | None = None,
     ) -> tuple[list[HistoricalRosterRow], int]:
         """返回该时点的在册名册。
 
@@ -123,6 +123,9 @@ class HistoricalRosterService:
         filters: list[Any] = [
             exists(select(Employment.id).where(*employment_conditions)),
         ]
+        # PEOPLE-LIST-20261201: precise drawer lookup, sharing the roster's time-point contract.
+        if person_id is not None:
+            filters.append(Person.id == person_id)
         if organization_id is not None:
             # 主组织筛选落在该时点有效的主职关系上。
             filters.append(
@@ -272,6 +275,11 @@ class HistoricalRosterService:
         }
         job_codes = await self._job_codes(job_ids)
         job_names = await self._job_names(job_ids, as_of=as_of)
+        # 历史名册显示该时点主职的工作地，不用当前档案覆盖过去。
+        from hris.modules.workforce.assignment_work_locations import codes_at
+        from hris.modules.platform.work_locations import location_options
+        location_codes = await codes_at(self._session, [a.id for a in assignment_by_employment.values()], [], as_of)
+        location_names = dict((await self._session.execute(location_options(active_only=False))).all()) if location_codes else {}
 
         overrides_by_person = await self._field_overrides(person_ids, as_of=as_of)
 
@@ -305,6 +313,7 @@ class HistoricalRosterService:
                     job_id=assignment.job_id if assignment else None,
                     job_code=(job_codes.get(assignment.job_id) if assignment else None),
                     job_name=(job_names.get(assignment.job_id) if assignment else None),
+                    work_location_name=location_names.get(location_codes.get((True,assignment.id))) if assignment else None,
                     employment_status=employment.status if employment else None,
                     hire_date=(
                         (employment.actual_start_date or employment.planned_start_date)

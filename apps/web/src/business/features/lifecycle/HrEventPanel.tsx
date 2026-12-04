@@ -1,23 +1,37 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Descriptions, Drawer, Empty, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import { workforceApi } from "../workforce/api"
 import type { Employment, EmploymentAssignment, Job, OrganizationOption, Person } from "../workforce/types"
-import { lifecycleApi } from "./api"
+import { lifecycleApi, type LifecycleSection } from "./api"
 import type { HrEvent, WorkflowDefinition } from "./types"
 
 
 interface HrEventPanelProps {
   readonly token: string
   readonly canAdmin: boolean
+  readonly section: LifecycleSection
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
 const assignmentEventTypes = ["TRANSFER", "CONCURRENT_ASSIGNMENT", "SECONDMENT"]
+const manualEventOptions: Record<LifecycleSection, { label: string; value: string }[]> = {
+  onboarding: [{ label: "到岗确认", value: "ONBOARDING" }, { label: "撤回入职", value: "WITHDRAWAL" }],
+  confirmation: [{ label: "转正", value: "CONFIRMATION" }],
+  movement: [
+    { label: "调动", value: "TRANSFER" }, { label: "兼岗", value: "CONCURRENT_ASSIGNMENT" },
+    { label: "借调", value: "SECONDMENT" }, { label: "结束组织关系", value: "END_ASSIGNMENT" },
+    { label: "劳动关系更正", value: "EMPLOYMENT_CORRECTION" },
+  ],
+  departure: [{ label: "离职", value: "TERMINATION" }],
+  contracts: [],
+}
+const notReversible = ["PREBOARDING", "INTERN_CONVERSION", "OUTSOURCE_CONVERSION", "HANDOVER", "CONTRACT_SIGNING"]
 
 
 function eventColor(status: string): string {
@@ -28,8 +42,12 @@ function eventColor(status: string): string {
 }
 
 
-export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
+export function HrEventPanel({ token, canAdmin, section }: HrEventPanelProps) {
   const [events, setEvents] = useState<readonly HrEvent[]>([])
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [total, setTotal] = useState(0)
+  const [revision, setRevision] = useState(0)
   const [persons, setPersons] = useState<readonly Person[]>([])
   const [organizations, setOrganizations] = useState<readonly OrganizationOption[]>([])
   const [jobs, setJobs] = useState<readonly Job[]>([])
@@ -42,34 +60,58 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [processResult, setProcessResult] = useState<{ failed: number; processed: number } | null>(null)
   const [form] = Form.useForm()
   const [approvalForm] = Form.useForm()
   const eventType = Form.useWatch("event_type", form)
 
-  const load = useCallback(async () => {
+  // 五个业务台账独立统计和翻页；切换查询后不能用旧请求的结果覆盖当前页。
+  useEffect(() => {
+    let current = true
     setLoading(true)
     setError(null)
-    try {
-      const [eventPage, personPage, organizationItems, jobPage, definitionPage] = await Promise.all([
-        lifecycleApi.hrEvents(token),
+    lifecycleApi.hrEvents(token, section, pageSize, (page - 1) * pageSize).then(result => {
+      if (!current) return
+      setEvents(result.items)
+      setTotal(result.total)
+    }).catch((caught: unknown) => {
+      if (current) {
+        setEvents([])
+        setTotal(0)
+        setError(caught instanceof Error ? caught.message : "人事事件加载失败")
+      }
+    }).finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [token, section, page, pageSize, revision])
+
+  useEffect(() => {
+    if (!createOpen) return
+    let current = true
+    Promise.all([
         workforceApi.persons(token),
         workforceApi.organizations(token),
         workforceApi.jobs(token),
-        lifecycleApi.definitions(token),
-      ])
-      setEvents(eventPage.items)
+      ]).then(([personPage, organizationItems, jobPage]) => {
+      if (!current) return
       setPersons(personPage.items)
       setOrganizations(organizationItems)
       setJobs(jobPage.items)
-      setDefinitions(definitionPage.items)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "人事事件加载失败")
-    } finally {
-      setLoading(false)
-    }
-  }, [token])
+    }).catch((caught: unknown) => {
+      if (current) setError(caught instanceof Error ? caught.message : "人员与组织资料加载失败")
+    })
+    return () => { current = false }
+  }, [token, createOpen])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (!approvalEvent) return
+    let current = true
+    lifecycleApi.definitions(token).then(result => {
+      if (current) setDefinitions(result.items)
+    }).catch((caught: unknown) => {
+      if (current) setError(caught instanceof Error ? caught.message : "审批流程列表加载失败")
+    })
+    return () => { current = false }
+  }, [token, approvalEvent])
 
   async function selectPerson(personId: string): Promise<void> {
     form.setFieldsValue({ employment_id: undefined, assignment_id: undefined })
@@ -113,7 +155,8 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
       setEmployments([])
       setAssignments([])
       setCreateOpen(false)
-      await load()
+      setPage(1)
+      setRevision(value => value + 1)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "人事事件创建失败")
     } finally {
@@ -134,7 +177,7 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
       })
       setApprovalEvent(null)
       approvalForm.resetFields()
-      await load()
+      setRevision(value => value + 1)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "审批流程发起失败")
     } finally {
@@ -145,9 +188,12 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
   async function processDue(): Promise<void> {
     setSaving(true)
     setError(null)
+    setProcessResult(null)
     try {
-      await lifecycleApi.processHrEvents(token, today)
-      await load()
+      // 服务端使用业务时区确定“到期”；部分失败仍需向管理员报告并刷新已处理记录。
+      const result = await lifecycleApi.processHrEvents(token, section)
+      setProcessResult({ processed: result.processed_ids.length, failed: result.failed.length })
+      setRevision(value => value + 1)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "到期事件处理失败")
     } finally {
@@ -163,10 +209,10 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
     try {
       await lifecycleApi.rollbackHrEvent(token, event.id, {
         execution_mode: "direct",
-        effective_date: today,
+        effective_date: businessDate(),
         reason,
       })
-      await load()
+      setRevision(value => value + 1)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "人事事件回退失败")
     } finally {
@@ -183,14 +229,18 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
 
   return <div className="lifecycle-panel-stack">
     {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
+    {processResult && <Alert closable={{ onClose: () => setProcessResult(null) }} showIcon
+      type={processResult.failed ? "warning" : "success"}
+      title={`本类到期事件：已处理 ${processResult.processed} 条，失败 ${processResult.failed} 条。`}
+      description={processResult.failed ? "打开失败事件的详情可查看最后错误。" : undefined} />}
     <div className="panel-heading">
       <div>
-        <Typography.Title level={4}>人事事件</Typography.Title>
-        <Typography.Text type="secondary">入职、转正、调动、兼岗、借调、离职和更正统一按事件留痕；未来事件到期后生效。</Typography.Text>
+        <Typography.Title level={4}>事件记录</Typography.Title>
+        <Typography.Text type="secondary">本类业务的生效、审批与回退记录。配置流程或发起场景申请请前往流程中心。</Typography.Text>
       </div>
-      {canAdmin && <Space>
-        <Button loading={saving} onClick={() => void processDue()}>处理到期事件</Button>
-        <Button type="primary" onClick={() => setCreateOpen(true)}>新建人事事件</Button>
+      {canAdmin && <Space wrap size={8}>
+        <Button loading={saving} onClick={() => void processDue()}>处理本类到期事件</Button>
+        {manualEventOptions[section].length > 0 && <Button type="primary" onClick={() => setCreateOpen(true)}>新建人事事件</Button>}
       </Space>}
     </div>
     <Table
@@ -198,6 +248,8 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
       loading={loading}
       rowKey="id"
       dataSource={[...events]}
+      pagination={{ current: page, pageSize, total, showSizeChanger: true, showTotal: n => `共 ${n} 条记录`,
+        onChange: (next, size) => { setPage(size === pageSize ? next : 1); setPageSize(size) } }}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无人事事件" /> }}
       columns={[
         { title: "事件编号", dataIndex: "event_number", width: 170 },
@@ -209,10 +261,10 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
         {
           title: "操作",
           width: 250,
-          render: (_value, row) => <Space wrap>
-            <Button type="link" onClick={() => setDetail(row)}>详情</Button>
-            {canAdmin && row.status === "pending_approval" && !row.workflow_instance_id && <Button type="link" onClick={() => setApprovalEvent(row)}>发起审批</Button>}
-            {canAdmin && row.status === "completed" && !row.event_type.startsWith("ROLLBACK_") && <Button type="link" danger loading={saving} onClick={() => void rollback(row)}>回退</Button>}
+          render: (_value, row) => <Space wrap size={8}>
+            <Button type="link" size="small" onClick={() => setDetail(row)}>详情</Button>
+            {canAdmin && row.status === "pending_approval" && !row.workflow_instance_id && <Button type="link" size="small" onClick={() => setApprovalEvent(row)}>发起审批</Button>}
+            {canAdmin && row.status === "completed" && !row.event_type.startsWith("ROLLBACK_") && !notReversible.includes(row.event_type) && <Button type="link" size="small" danger loading={saving} onClick={() => void rollback(row)}>回退</Button>}
           </Space>,
         },
       ]}
@@ -225,18 +277,8 @@ export function HrEventPanel({ token, canAdmin }: HrEventPanelProps) {
           <Form.Item label="劳动关系" name="employment_id" rules={[{ required: true }]}><Select style={{ width: 270 }} options={employmentOptions} /></Form.Item>
         </Space>
         <Space align="start" size="large" wrap>
-          <Form.Item label="事件类型" name="event_type" rules={[{ required: true }]}><Select style={{ width: 270 }} options={[
-            { label: "入职", value: "ONBOARDING" },
-            { label: "转正", value: "CONFIRMATION" },
-            { label: "调动", value: "TRANSFER" },
-            { label: "兼岗", value: "CONCURRENT_ASSIGNMENT" },
-            { label: "借调", value: "SECONDMENT" },
-            { label: "结束组织关系", value: "END_ASSIGNMENT" },
-            { label: "离职", value: "TERMINATION" },
-            { label: "撤回入职", value: "WITHDRAWAL" },
-            { label: "劳动关系更正", value: "EMPLOYMENT_CORRECTION" },
-          ]} /></Form.Item>
-          <Form.Item label="生效日期" name="effective_date" initialValue={today} rules={[{ required: true }]}><Input style={{ width: 270 }} type="date" /></Form.Item>
+          <Form.Item label="事件类型" name="event_type" rules={[{ required: true }]}><Select style={{ width: 270 }} options={manualEventOptions[section]} /></Form.Item>
+          <Form.Item label="生效日期" name="effective_date" initialValue={businessDate()} rules={[{ required: true }]}><Input style={{ width: 270 }} type="date" /></Form.Item>
         </Space>
         {assignmentEventTypes.includes(eventType) && <Space align="start" size="large" wrap>
           <Form.Item label="目标组织" name="organization_id" rules={[{ required: true }]}><Select style={{ width: 270 }} showSearch optionFilterProp="label" options={organizationOptions} /></Form.Item>

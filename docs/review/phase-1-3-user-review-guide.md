@@ -8,7 +8,7 @@
 
 人员档案字段与敏感安全增量请先查看[第一阶段人员档案实施Review](./phase-1-personnel-record-implementation-review-2026-08-12.md)。其中90分钟完整/45分钟核心路径已包含在本指南第一阶段时长内。
 
-当前完成度、最新测试数量和账号管理增量以[第一至第三阶段整体 Review 报告](./phase-1-3-overall-review-2026-08-12.md)为准。
+本指南及[当期 Review 报告](./phase-1-3-overall-review-2026-08-12.md)记录 8 月验收场景，不是今天的菜单、模板或最新测试数量。现行入口见[文档与功能核对](document-function-audit-2026-12-03.md)。
 
 ## 1. 建议 Review 时间
 

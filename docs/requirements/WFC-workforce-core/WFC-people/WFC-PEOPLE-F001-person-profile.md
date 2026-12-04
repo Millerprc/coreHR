@@ -6,9 +6,13 @@
 > 版本：v0.1
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧 HR 业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（自然人、雇佣经历、组织职务与协议关系）；[07-人员档案领域规范](../01-foundation/07-人员档案领域规范.md)
-> 依赖功能：[WFC-LABEL-F001 员工标签 Tab](../WFC-workforce-core/WFC-label/WFC-LABEL-F001-person-label-tab.md)（员工档案 Drawer 的一个页签，独立成功能文档）
-> 最后更新：2026-10-24
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.3 Workforce Core 职责（自然人、雇佣经历、组织职务与协议关系）；[07-人员档案领域规范](../../../01-foundation/07-人员档案领域规范.md)
+> 依赖功能：[WFC-LABEL-F001 员工标签 Tab](../WFC-label/WFC-LABEL-F001-person-label-tab.md)（员工档案 Drawer 的一个页签，独立成功能文档）
+> 最后更新：2026-12-01
+> 2026-12-03 补充：员工工作地归属**任职**，不是自然人上的单值文本。员工档案可按生效日期为主职和兼岗分别选取工作地，过去日期只读，未来设置到生效日才反映在对应时点；界面见 `AssignmentLocations.tsx`。招聘需求中的多选城市不等于员工任职的工作地。
+> 当前列表与时点查询：见 [任职摘要](../PEOPLE-LIST-20261201-roster-summary.md) 及 [统一时点查询](../PEOPLE-TIMEPOINT-20261201-unified-person-workspace.md)。两项补充定义替代旧画板的空占位和独立历史页面交互。
+> 组织架构视图：见 [组织下任职人员](../PEOPLE-ORG-VIEW-20261201-personnel-organization-view.md)，主职与兼岗同时展示，兼岗姓名后标“（兼）”。
+> 经历档案补充：见 [截图字段与一级页签](../PEOPLE-RESUME-20261201-resume-tabs.md)，明确工作经历、项目经历、教育情况及其他附件，抽屉调整为75vw；对应范围以该补充为准。
 
 ## 1. 背景与期望结果
 
@@ -25,19 +29,20 @@
 
 ### 2.1 纳入范围
 
-- 人员中心宿主页：页头与「新建法人 / 新建人员」操作、扁平筛选栏（姓名或工号 / 在职状态 / 重置 / 查询）、人员表格与前端分页（`PeopleWorkspace.tsx:215-300`）。
+- 人员中心宿主页：页头提供「导入员工 / 新建人员」，以及筛选栏（姓名或工号 / 在职状态 / 时点日期 / 重置 / 查询）、人员表格与分页。法人维护位于“组织管理 → 基础资料 → 法人主体”；历史花名册通过时点日期合并查询（PEOPLE-TIMEPOINT-20261201）。
+- 员工档案抽屉增加“查看时点信息”，在同一抽屉内切换只读时点信息，沿用已提交的日期，未在册显示空态，不用当前值代填历史结果。
 - 员工档案 Drawer（`size="large"`）：标题 / 副标题 / 「更正基础信息」入口，7 个页签的装配与展示（`PeopleWorkspace.tsx:302-395`）。
   - 「基础信息」页签：两列描述列表，展示法定姓名、姓名、曾用名、性别、出生日期、国籍、国家/地区、民族代码、婚姻状况代码、政治面貌代码（`:319-333`）。
   - 「劳动关系 N」「四类主体版本 N」「组织职务 N」「协议关系 N」四个只读子表及其计数标题（`:348-392`）。
 - 新建人员档案与更正基础档案的 Modal 表单（`PeopleWorkspace.tsx:397-472`、`:417-428`）。
-- 建立劳动关系、调整四类法人主体、新增组织职务关系、登记协议关系、新建法人主体五个 Modal 表单（`PeopleWorkspace.tsx:429-469`）。
+- 建立劳动关系、调整四类法人主体、新增组织职务关系、登记协议关系四个 Modal 表单；法人主数据不在人员中心重复维护。
 - 本功能的 Pencil 画板登记（见 §10.4）。
 
 ### 2.2 不纳入范围
 
-- 员工标签页签：独立成 [WFC-LABEL-F001 员工标签 Tab](../WFC-workforce-core/WFC-label/WFC-LABEL-F001-person-label-tab.md) 与 [WFC-LABEL-F002 批量新增标签 Modal](../WFC-workforce-core/WFC-label/WFC-LABEL-F002-batch-label-create-modal.md)。
+- 员工标签页签：独立成 [WFC-LABEL-F001 员工标签 Tab](../WFC-label/WFC-LABEL-F001-person-label-tab.md) 与 [WFC-LABEL-F002 批量新增标签 Modal](../WFC-label/WFC-LABEL-F002-batch-label-create-modal.md)。
 - 「敏感与经历档案」页签（`PersonnelSubrecordsPanel`，`PeopleWorkspace.tsx:334-338`）：涉及证件、联系方式、地址、紧急联系人、教育经历、工作经历、家庭成员的脱敏与明文查看，属于人员档案敏感子记录能力，本轮未建立对应功能文档，见 §18 Q-04。
-- 人员列表的「主组织 / 职位 / 入职日期」三列与「主组织」筛选：当前列表接口不返回这三项，页面按空值占位显示「—」（`PeopleWorkspace.tsx:256-258`、`:266-278`），见 §18 Q-01。
+- 人员列表的「主组织 / 职位 / 入职日期」三列由后端批量汇总当前有效档案，仅缺失项显示「—」，见 [PEOPLE-LIST-20261201](../PEOPLE-LIST-20261201-roster-summary.md)。「主组织」筛选仍不在本次范围。
 - 人员的批量导入、导出与删除：人员中心页面没有导出入口（`apps/web/src/business/features/workforce/api.ts:37-182` 无下载调用），也没有删除入口（`extended_api.py` 的人员路由只有 GET / POST / PATCH）。
 - 员工自助门户、招聘、生命周期、编制等其他工作区的页面需求（各自独立成功能文档）。
 
@@ -73,9 +78,9 @@
 | 四类主体版本 | `employment_legal_entity_relations` 表：`contract` / `payroll` / `social_insurance` / `tax` 四类主体及版本 | Workforce Core |
 | 组织职务 | `employment_assignments` 表：组织、职务、关系类型与生效区间 | Workforce Core |
 | 协议关系 | `agreement_relationships` 表：协议类型、法人主体、合作方与生效区间 | Workforce Core |
-| 法人主体 | `legal_entities` 表：本功能只读引用（列表与下拉），可新建 | Workforce Core |
+| 法人主体 | `legal_entities` 表：本功能只读引用（列表与下拉），主体维护在组织管理基础资料 | Workforce Core |
 | 组织 | `organizations` 表：本功能只读引用（抽屉内组织职务表的下拉候选） | Workforce Core |
-| 职位 | `job_catalog` / `job_catalog_versions`：本功能只读引用（组织职务表的职务下拉） | Workforce Core（见 [WFC-POSITION-F001](../WFC-workforce-core/WFC-position/WFC-POSITION-F001-position-management.md)） |
+| 职位 | `job_catalog` / `job_catalog_versions`：本功能只读引用（组织职务表的职务下拉） | Workforce Core（见 [WFC-POSITION-F001](../WFC-position/WFC-POSITION-F001-position-management.md)） |
 | 工号 | `persons.employee_number`，6 位数字，库级唯一（`models.py:327-337`） | Workforce Core |
 | 更正记录 | 人员字段的带生效日期的更正版本，由 `PersonCorrectionService` 管理 | Workforce Core |
 
@@ -169,10 +174,10 @@
 | WFC-PEOPLE-F001-BR008 | `CONFIRMED` | 「四类主体版本」与「组织职务」两个页签的新增按钮在没有劳动关系时禁用 | 实现 `PeopleWorkspace.tsx:362`、`:374` | AC003 |
 | WFC-PEOPLE-F001-BR009 | `CONFIRMED` | 筛选是草稿式：改值不立即查询，点「查询」才生效；「重置」清空全部筛选并重新加载第一页 | 实现 `PeopleWorkspace.tsx:114-127`；D-091 | AC008 |
 | WFC-PEOPLE-F001-BR010 | `CONFIRMED` | 人员列表的「在职状态」在前端由已加载结果过滤（后端列表支持 `status` 参数，但页面当前不带该参数） | 实现 `PeopleWorkspace.tsx:94-98`、`:115-119`；后端支持见 `extended_api.py:233` | AC008 |
-| WFC-PEOPLE-F001-BR011 | `CONFIRMED` | 人员列表的「主组织 / 职位 / 入职日期」三列当前显示为「—」占位，页面明确注明这三项属于人员档案数据（组织职务与劳动关系），列表接口当前不返回 | 实现 `PeopleWorkspace.tsx:256-258`、`:266-278` | AC002、AC009 |
+| WFC-PEOPLE-F001-BR011 | `CONFIRMED` | 人员列表三列显示服务端按业务当天汇总的当前主任职及雇佣信息；缺失项显示「—」，不得使用未来记录或逐人请求详情 | PEOPLE-LIST-20261201 | AC002、AC009 |
 | WFC-PEOPLE-F001-BR012 | `CONFIRMED` | Drawer 标题格式固定为「{姓名} · {工号}」，工号为空时用「待分配」；副标题固定为「员工档案 · 人员中心」 | 实现 `PeopleWorkspace.tsx:304-310` | AC003 |
 | WFC-PEOPLE-F001-BR013 | `CONFIRMED` | 「性别 / 民族 / 婚姻状况 / 政治面貌」以自由文本代码录入，页面不做字典映射与校验 | 实现 `PeopleWorkspace.tsx:420-427` | AC004 |
-| WFC-PEOPLE-F001-BR014 | `PENDING` | 人员列表的「主组织 / 职位 / 入职日期」三列与「主组织」筛选是否由后端补齐：(a) 后端列表接口补字段（推荐）；(b) 前端删掉这 3 列与主组织筛选 | 现状实现 `PeopleWorkspace.tsx:256-258`；待确认清单 P-21 | 见 §18 Q-01 |
+| WFC-PEOPLE-F001-BR014 | `PARTIAL` | 三列已确认由后端列表补齐；主组织筛选独立待后续需求，不在本次实现范围 | PEOPLE-LIST-20261201；待确认清单 P-21仅剩筛选部分 | 见 §18 Q-01 |
 | WFC-PEOPLE-F001-BR015 | `PENDING` | 「在职状态」的字段口径：(a) 改用 `employment.status`（劳动关系状态）定义「在职」（推荐）；(b) 保留 `persons.status` 并把列名改成「状态」 | 现状实现 `PeopleWorkspace.tsx:47-52`；待确认清单 P-22 | 见 §18 Q-03 |
 | WFC-PEOPLE-F001-BR016 | `PENDING` | 人员档案入口的载体：当前用 Drawer（与实现一致）；是否升级为 NEW_TAB | 待确认清单 P-03；D-068 的升级线为「超过 20 字段、超过 3 分组、存在页内标签或历史对比」 | 见 §18 Q-07 |
 | WFC-PEOPLE-F001-BR017 | `PENDING` | 「敏感与经历档案」页签的完整需求（证件、联系方式、地址、紧急联系人、教育、工作、家庭成员的脱敏与明文查看）尚未建立功能文档 | 现状实现 `PeopleWorkspace.tsx:334-338`、`apps/web/src/business/features/workforce/PersonnelSubrecordsPanel.tsx` | 见 §18 Q-04 |
@@ -267,7 +272,7 @@
 - 无权限或未启用模块时：侧栏不渲染该入口（`navigation.ts:57`）；直接访问且接口 403 时显示顶部可关闭错误条，本页面**没有**整页 `WorkspaceDenied` 拒绝态（与职位管理、汇报关系不同，见 §10.2）。
 - 宿主页：列表。人员中心分组下的独立宿主页；员工档案以 Drawer 承载在同一宿主页上下文内。
 - 交互载体：`DRAWER`（员工档案）+ `MODAL`（新建人员、更正基础档案、建立劳动关系、调整四类主体、新增组织职务、登记协议关系、新建法人）。主载体为 `DRAWER`——员工档案是一个独立于宿主页列表的结果视图，用 Drawer 保留列表上下文。
-- 选择理由：员工档案含 7 个页签与分组字段，按 [Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md) §3 的升级线（超过 20 字段、超过 3 分组、存在页内标签或历史对比）本应升级为 `NEW_TAB`，但当前实现是 Drawer 且已获用户授权按画板落地（P-03 记录「用 Drawer（与实现一致）」）；本文件按已实现形态登记，并在 §18 Q-07 把「是否升级为 NEW_TAB」列为待确认项，不在本功能内自行改载体。Drawer 的 `size="large"`（`PeopleWorkspace.tsx:303`）与画板登记的 `carrierSize: large` 一致。
+- 选择理由：员工档案含 7 个页签与分组字段，按 [Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md) §3 的升级线（超过 20 字段、超过 3 分组、存在页内标签或历史对比）本应升级为 `NEW_TAB`，但当前实现是 Drawer 且已获用户授权按画板落地（P-03 记录「用 Drawer（与实现一致）」）；本文件按已实现形态登记，并在 §18 Q-07 把「是否升级为 NEW_TAB」列为待确认项，不在本功能内自行改载体。Drawer 的 `size="large"`（`PeopleWorkspace.tsx:303`）与画板登记的 `carrierSize: large` 一致。
 - 路由或深链接：宿主页为 hash 路由 `#people`（`navigation.ts:126-132`）；Drawer 不占用独立路由，关闭后回到宿主页并保留筛选与分页状态（宿主页组件未被卸载）。当前 Drawer 无深链接定位能力（不刷新、不带 URL 参数）。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。
 - 画板ID/名称/原型版本：`JN45s` / 「人员中心 · 员工档案 v1.0」 / `v1.0`（画板 1440×960）。
@@ -310,7 +315,7 @@
 登记说明（按事实记录，不做美化）：
 
 - 画板状态 `PROTOTYPE_APPROVED`（2026-10-24 产品决策人签字确认）依据 `docs/review/pen-prototype-spec-2026-10-24.md` 头部状态标注与 §7 后续动作第 3 条；预览图为 `docs/review/pen-prototypes/04-人员中心.png`。
-- 画板登记表记录的差异：第 1 条「员工标签不是独立页面，入口是『查看档案』打开的 Drawer」对应 §2.2 的拆分说明与 §9 PERM005；第 2 条「主组织 / 职位 / 入职日期三列在画板中有值，列表接口当前不返回，页面按空值占位」对应 BR011 与 §18 Q-01。
+- 画板登记表记录的差异：第 1 条「员工标签不是独立页面，入口是『查看档案』打开的 Drawer」对应 §2.2 的拆分说明与 §9 PERM005；三列原空占位差异由 PEOPLE-LIST-20261201 补齐，按当前有效档案显示。
 - 画板规格中的 `filters` 列出「姓名或工号 / 在职状态 / 主组织 / 查询 / 重置」五项，实际实现的筛选区只有「姓名或工号 / 在职状态」两项（`PeopleWorkspace.tsx:226-255`），**「主组织」筛选未实现**——这是画板与实现之间的实质差异，不是「有意保留」，对应 BR014 / §18 Q-01。
 - 规范 §10.4 要求「显著不同的加载、空数据、失败、无权限和冲突状态应在原型中可Review」，这些状态目前只存在于实现（`PeopleWorkspace.tsx:256-300`），没有对应的 Pencil 画板——见 §18 Q-08。
 
@@ -409,7 +414,7 @@
 - 前置数据：3 个人员，其中 1 个 `status=inactive`。
 - Given：进入「人员中心」。
 - When：页面加载完成。
-- Then：表格含七列「姓名 / 工号 / 主组织 / 职位 / 在职状态 / 入职日期 / 操作」；`status=active` 显示绿色「在职」Tag、`inactive` 显示灰色「停用」Tag；「主组织 / 职位 / 入职日期」三列显示「—」；列表按工号升序（空值在后）再按姓名升序。
+- Then：表格含七列「姓名 / 工号 / 主组织 / 职位 / 在职状态 / 入职日期 / 操作」；`status=active` 显示绿色「在职」Tag、`inactive` 显示灰色「停用」Tag；三列显示当前有效档案值，仅缺失项显示「—」；列表按工号升序（空值在后）再按姓名升序。
 - 数据库/事件/审计证据：无数据变化。
 - 自动化层级：前端单元测试 + 后端集成测试。
 
@@ -473,13 +478,13 @@
 - 数据库/事件/审计证据：无数据变化。
 - 自动化层级：前端单元测试。
 
-### WFC-PEOPLE-F001-AC009 画板列在列表接口无数据源时的表现
+### WFC-PEOPLE-F001-AC009 任职摘要与缺失数据
 
 - 类型：边界
 - 前置数据：任意人员数据。
 - Given：人员中心列表加载完成。
 - When：观察「主组织 / 职位 / 入职日期」三列。
-- Then：三列一律显示「—」；页面不显示任何假数据，也不做 N+1 档案拉取去凑这三列。
+- Then：三列展示当前有效主任职及对应雇佣的真实值；没有相应数据时显示「—」，不采用未来或过期任职，不做 N+1 档案拉取。
 - 数据库/事件/审计证据：无数据变化；除列表请求外没有额外的档案请求。
 - 自动化层级：前端单元测试。
 
@@ -526,7 +531,7 @@
 
 | ID | 问题 | 影响规则/场景 | Owner | 期望日期 | 不确认时的处理 |
 |---|---|---|---|---|---|
-| WFC-PEOPLE-F001-Q01 | 待确认清单 **P-21**「人员中心列表的『主组织 / 职位 / 入职日期』三列 + 『主组织』筛选」：(a) 后端列表接口补字段（推荐，一致性最好）；(b) 前端删掉这 3 列与主组织筛选，列表只剩「姓名或工号 + 在职状态」 | BR011、BR014、§2.2、AC002、AC009 | 产品决策人 | 2026-10-25 | 采用已实现行为：三列显示「—」，不实现「主组织」筛选；不擅自改模型 |
+| WFC-PEOPLE-F001-Q01 | 三列已于2026-12-01由用户确认补齐；仅「主组织」筛选仍待后续需求 | BR011、BR014、§2.2、AC002、AC009 | 产品决策人 | 2026-12-01 | 三列按PEOPLE-LIST-20261201显示；不顺带扩展筛选 |
 | WFC-PEOPLE-F001-Q02 | 人员规模上限：前端一次性拉取 `limit=200`，超出部分在页面上不可达且无提示；企业人员规模上限是多少，是否需要服务端分页 | ASM-02、NFR001、ERR013 | 产品决策人 + 企业规模输入方 | 企业 UAT 前 | 采用已实现行为：一次拉取 200 条 + 前端分页 |
 | WFC-PEOPLE-F001-Q03 | 待确认清单 **P-22**「『在职状态』用哪个字段定义」：(a) 改用 `employment.status`（劳动关系状态）定义「在职」（推荐）；(b) 保留 `persons.status` 并把列名改成「状态」 | ASM-03、BR015、AC002 | 产品决策人 | 2026-10-25 | 采用已实现行为：沿用 `persons.status`，列名保持「在职状态」，并在 ASM-03 写明该口径不是劳动关系状态 |
 | WFC-PEOPLE-F001-Q04 | 「敏感与经历档案」页签（`PersonnelSubrecordsPanel`）的完整功能需求文档尚未建立：证件、联系方式、地址、紧急联系人、教育、工作、家庭成员的脱敏展示与明文查看 | BR017、§2.2、§13 脱敏条目 | 产品决策人 | 2026-10-25 | 保持现状：该页签的功能合同不在本文件内，按 D-087 不为其新增前端结构改动 |
@@ -545,7 +550,7 @@
 |---|---|---|---|---|---|---|---|
 | WFC-PEOPLE-F001-T001 | 按《模块功能需求文档规范》建立人员中心与员工档案功能需求文档，登记 Pencil 画板 `JN45s`、字段合同、权限、错误码与验收场景 | 无 | 仅新增 `docs/requirements/WFC-workforce-core/WFC-people/WFC-PEOPLE-F001-person-profile.md` | 文档头部登记规范 17 号；正文引用 D-053 / D-068 / D-090 / D-091 / HR-LABEL-016 / P-03 / P-15 / P-16 / P-21 / P-22 | AC001–AC011 的判定依据 | `IN_REVIEW` | 本文件（v0.1，2026-10-24） |
 | WFC-PEOPLE-F001-T002 | 前端按已批准画板 `JN45s` 对齐人员中心宿主页与员工档案 Drawer | WFC-PEOPLE-F001-Q08（画板签字，`PROTOTYPE_APPROVED`） | `apps/web/src/business/features/workforce/PeopleWorkspace.tsx`、`api.ts`、`types.ts`、`apps/web/src/business/components/` | 在规则落点写 `Requirement: WFC-PEOPLE-F001-BRnnn — 原因` | AC001、AC002、AC003、AC008、AC009 | `READY`（2026-10-24 画板已签字，规范 §10.2 的前端开发门禁解除，按画板继续对齐） | — |
-| WFC-PEOPLE-F001-T003 | 人员列表补齐「主组织 / 职位 / 入职日期」三列与「主组织」筛选 | WFC-PEOPLE-F001-Q01 | `apps/api/src/hris/modules/workforce/extended_api.py`、`extended_service.py`、`extended_schemas.py`、`apps/web/src/business/features/workforce/PeopleWorkspace.tsx`、`types.ts` | `Requirement: WFC-PEOPLE-F001-BR011 / BR014 — 原因` | AC002、AC009 | `BLOCKED`（阻塞原因：Q01 未拍板，选项 (b) 会删掉画板要求的列，不得由开发者自行选择） | — |
+| WFC-PEOPLE-F001-T003 | 人员列表补齐三列；主组织筛选另行排期 | PEOPLE-LIST-20261201 | `apps/api/src/hris/modules/workforce/extended_api.py`、`extended_service.py`、`extended_schemas.py`、`apps/web/src/business/features/workforce/PeopleWorkspace.tsx`、`types.ts` | `PEOPLE-LIST-20261201` | AC002、AC009 | 三列实现及验证见2026-12-01交付记录；筛选未实施 | — |
 | WFC-PEOPLE-F001-T004 | 为「敏感与经历档案」页签建立独立功能需求文档 | WFC-PEOPLE-F001-Q04 | 仅新增 `docs/requirements/WFC-workforce-core/WFC-people/` 下的新文件 | 文档头部登记规范 17 号 | AC011 的判定依据 | `BLOCKED`（阻塞原因：Q04 未拍板） | — |
 
 ## 20. Review与批准记录

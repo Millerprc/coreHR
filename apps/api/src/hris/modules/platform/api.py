@@ -7,10 +7,11 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.database import get_db
-from hris.modules.platform.dependencies import CurrentSession
+from hris.modules.platform.dependencies import PasswordSetupSession
 from hris.modules.platform.models import UserAccount
 from hris.modules.platform.schemas import (
     BootstrapAdminRequest,
+    InitialPasswordChange,
     LoginRequest,
     LoginResponse,
     LogoutResponse,
@@ -34,15 +35,20 @@ async def login(payload: LoginRequest, db: DbSession) -> LoginResponse:
 
 
 @router.get("/me", response_model=UserResponse)
-async def me(current: CurrentSession, db: DbSession) -> UserResponse:
+async def me(current: PasswordSetupSession, db: DbSession) -> UserResponse:
     user, _ = current
     return await AuthService(db).user_profile(user)
 
 
 @router.post("/logout", response_model=LogoutResponse)
-async def logout(current: CurrentSession) -> LogoutResponse:
+async def logout(current: PasswordSetupSession) -> LogoutResponse:
     _, session = current
     from datetime import UTC, datetime
 
     session.revoked_at = datetime.now(UTC)
     return LogoutResponse()
+
+
+@router.post("/change-initial-password", status_code=204)
+async def change_initial_password(payload: InitialPasswordChange, current: PasswordSetupSession, db: DbSession) -> None:
+    await AuthService(db).change_initial_password(current[0].id, payload.new_password)

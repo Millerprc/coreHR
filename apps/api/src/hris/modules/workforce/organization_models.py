@@ -100,7 +100,8 @@ class PersonBpMembership(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("person_id", "effective_from", "version"),
         CheckConstraint(
-            "bp_type IN ('HRBP', 'EBP', 'TBP', 'FBP')",
+            # ORG-HRG-UNIFIED-20261201: HRG is maintained only in organization_hrgs.
+            "bp_type IN ('EBP', 'TBP', 'FBP')",
             name="bp_type_allowed",
         ),
         CheckConstraint(

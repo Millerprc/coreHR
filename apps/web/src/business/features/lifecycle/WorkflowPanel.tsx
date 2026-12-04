@@ -1,11 +1,13 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessTimestamp } from "../../../shared/businessDate"
 import { Alert, Button, Empty, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useState } from "react"
 
 import { lifecycleApi } from "./api"
-import type { WorkflowDefinition, WorkflowInstance, WorkflowTask } from "./types"
+import type { WorkflowDefinition, WorkflowInstance } from "./types"
 import { buildWorkflowDefinition } from "./workflowDefinition"
 import type { WorkflowTemplateValues } from "./workflowDefinition"
 
@@ -13,13 +15,13 @@ import type { WorkflowTemplateValues } from "./workflowDefinition"
 interface WorkflowPanelProps {
   readonly token: string
   readonly canAdmin: boolean
+  readonly readOnlyTemplates?: boolean
 }
 
 
-export function WorkflowPanel({ token, canAdmin }: WorkflowPanelProps) {
+export function WorkflowPanel({ token, canAdmin, readOnlyTemplates = false }: WorkflowPanelProps) {
   const [definitions, setDefinitions] = useState<readonly WorkflowDefinition[]>([])
   const [instances, setInstances] = useState<readonly WorkflowInstance[]>([])
-  const [tasks, setTasks] = useState<readonly WorkflowTask[]>([])
   const [createOpen, setCreateOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -34,14 +36,12 @@ export function WorkflowPanel({ token, canAdmin }: WorkflowPanelProps) {
     setLoading(true)
     setError(null)
     try {
-      const [definitionPage, instancePage, taskPage] = await Promise.all([
+      const [definitionPage, instancePage] = await Promise.all([
         lifecycleApi.definitions(token),
         lifecycleApi.instances(token),
-        lifecycleApi.tasks(token),
       ])
       setDefinitions(definitionPage.items)
       setInstances(instancePage.items)
-      setTasks(taskPage.items)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "流程数据加载失败")
     } finally {
@@ -81,29 +81,16 @@ export function WorkflowPanel({ token, canAdmin }: WorkflowPanelProps) {
     }
   }
 
-  async function decide(task: WorkflowTask, decision: "approve" | "reject"): Promise<void> {
-    const comment = window.prompt(decision === "approve" ? "请输入审批意见" : "请输入驳回原因")?.trim()
-    if (!comment) return
-    setSaving(true)
-    setError(null)
-    try {
-      await lifecycleApi.decideTask(token, task.id, { decision, comment })
-      await load()
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "审批处理失败")
-    } finally {
-      setSaving(false)
-    }
-  }
 
   return <div className="lifecycle-panel-stack">
     {error && <Alert closable={{ onClose: () => setError(null) }} type="error" showIcon title={error} />}
     <div className="panel-heading">
       <div>
-        <Typography.Title level={4}>流程模板</Typography.Title>
-        <Typography.Text type="secondary">支持统一审批和按业务数据自动分流；节点可选择会签或或签。</Typography.Text>
+        <Typography.Title level={4}>{readOnlyTemplates ? "历史流程模板" : "流程模板"}</Typography.Title>
+        <Typography.Text type="secondary">{readOnlyTemplates ? "旧模板与流程实例仅供查阅；待办请在工作台办理；新流程请在流程与表单中配置。" : "支持统一审批和按业务数据自动分流；节点可选择会签或或签。"}</Typography.Text>
       </div>
-      {canAdmin && <Button type="primary" onClick={() => setCreateOpen(true)}>新建流程模板</Button>}
+      {/* BPMS-ACTIVATE-20261201: legacy tasks remain actionable, template creation/publication moves to BPMS. */}
+      {canAdmin && !readOnlyTemplates && <Button type="primary" onClick={() => setCreateOpen(true)}>新建流程模板</Button>}
     </div>
     <Table
       size="small"
@@ -117,32 +104,11 @@ export function WorkflowPanel({ token, canAdmin }: WorkflowPanelProps) {
         { title: "类别", dataIndex: "category", width: 140 },
         { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : "gold"}>{value}</Tag> },
         { title: "版本", dataIndex: "active_version", width: 80, render: (value) => value ? `v${value}` : "—" },
-        { title: "操作", width: 100, render: (_value, row) => canAdmin && row.status !== "active" ? <Button type="link" loading={saving} onClick={() => void publish(row)}>发布</Button> : null },
+        { title: "操作", width: 100, render: (_value, row) => canAdmin && !readOnlyTemplates && row.status !== "active" ? <Button type="link" size="small" loading={saving} onClick={() => void publish(row)}>发布</Button> : null },
       ]}
     />
 
-    <Typography.Title level={4}>审批待办</Typography.Title>
-    <Table
-      size="small"
-      loading={loading}
-      rowKey="id"
-      dataSource={[...tasks]}
-      columns={[
-        { title: "流程实例", dataIndex: "workflow_instance_id", ellipsis: true },
-        { title: "节点", dataIndex: "node_code", width: 130 },
-        { title: "办理对象", width: 190, render: (_value, row) => `${row.assignee_type}: ${row.assignee_ref}` },
-        { title: "签署方式", dataIndex: "sign_mode", width: 100, render: (value) => value === "all" ? "会签" : "或签" },
-        { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "pending" ? "processing" : "default"}>{value}</Tag> },
-        {
-          title: "操作",
-          width: 150,
-          render: (_value, row) => row.status === "pending" && canAdmin ? <Space>
-            <Button size="small" type="primary" loading={saving} onClick={() => void decide(row, "approve")}>通过</Button>
-            <Button size="small" danger loading={saving} onClick={() => void decide(row, "reject")}>驳回</Button>
-          </Space> : row.decision ?? "—",
-        },
-      ]}
-    />
+    {/* PLT-HOME: 历史待办也只在工作台办理；这里不请求或展示待办列表。 */}
 
     <Typography.Title level={4}>流程实例</Typography.Title>
     <Table
@@ -156,7 +122,7 @@ export function WorkflowPanel({ token, canAdmin }: WorkflowPanelProps) {
         { title: "业务对象", dataIndex: "business_object_id", ellipsis: true },
         { title: "当前节点", dataIndex: "current_node_code", width: 130, render: (value) => value ?? "—" },
         { title: "状态", dataIndex: "status", width: 110, render: (value) => <Tag color={value === "completed" ? "success" : value === "rejected" ? "error" : "processing"}>{value}</Tag> },
-        { title: "发起时间", dataIndex: "started_at", width: 180, render: (value) => new Date(value).toLocaleString() },
+        { title: "发起时间", dataIndex: "started_at", width: 180, render: (value) => businessTimestamp(value) },
       ]}
     />
 

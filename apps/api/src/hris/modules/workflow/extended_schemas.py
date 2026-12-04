@@ -2,6 +2,7 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -57,11 +58,74 @@ class RecruitmentRequestCreate(BaseModel):
     reason: str = Field(min_length=1, max_length=5000)
 
 
-class RecruitmentRequestResponse(BaseModel):
+class RequestContacts(BaseModel):
+    leader_person_ids: list[UUID] = Field(default_factory=list, max_length=3)
+    hrg_person_ids: list[UUID] = Field(default_factory=list, max_length=3)
+
+    @field_validator("leader_person_ids", "hrg_person_ids")
+    @classmethod
+    def distinct_people(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("同一角色不能重复选择同一人")
+        return value
+
+
+class RequestPerson(BaseModel):
+    id: UUID
+    name: str
+    employee_number: str | None
+
+
+class ATSRecruitmentRequestWrite(RequestContacts):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    organization_id: UUID
+    job_id: UUID
+    requested_count: int = Field(gt=0, le=10000)
+    target_month: date | None = None
+    reason: str = Field(min_length=1, max_length=5000)
+    recruitment_type_code: str = Field(min_length=1, max_length=100)
+    campus_batch_code: str | None = Field(default=None, min_length=1, max_length=50)
+    work_location_codes: list[str] = Field(default_factory=list, max_length=100)
+    position_title: str = Field(min_length=1, max_length=200)
+    valid_from: date
+    valid_to: date
+    jd: str = Field(min_length=1, max_length=10000)
+    salary_min: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    salary_max: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    currency: str = Field(pattern="^[A-Z]{3}$")
+    salary_period: Literal["month", "year"]
+
+    @model_validator(mode="after")
+    def check_ranges(self) -> "ATSRecruitmentRequestWrite":
+        if self.valid_to < self.valid_from or self.salary_max < self.salary_min:
+            raise ValueError("招聘有效期或薪酬区间上限小于下限")
+        if self.target_month and self.target_month.day != 1:
+            raise ValueError("目标月份应为该月第一天")
+        return self
+
+
+class RecruitmentRequestResponse(RequestContacts):
     model_config = ConfigDict(from_attributes=True)
 
+    revision: int = 1
+    leader_persons: list[RequestPerson] = Field(default_factory=list)
+    hrg_persons: list[RequestPerson] = Field(default_factory=list)
+    pending_change_submission_id: UUID | None = None
     id: UUID
     request_number: str
+    recruitment_type_code: str | None = None
+    campus_batch_code: str | None = None
+    work_location_codes: list[str] = Field(default_factory=list)
+    position_title: str | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+    jd: str | None = None
+    salary_min: Decimal | None = None
+    salary_max: Decimal | None = None
+    currency: str | None = None
+    salary_period: str | None = None
+    published_at: datetime | None = None
+    bpms_submission_id: UUID | None = None
     organization_id: UUID
     job_id: UUID
     requested_count: int
@@ -100,10 +164,14 @@ class JobApplicationCreate(BaseModel):
 
 
 class JobApplicationResponse(BaseModel):
+    has_resume_file: bool = False
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     candidate_id: UUID
+    attempt_no: int
+    paused: bool = False
+    stage_label: str | None = None
     recruitment_request_id: UUID
     status: str
     current_stage: str | None
@@ -116,6 +184,7 @@ class JobApplicationUpdate(BaseModel):
         "screening",
         "interview",
         "offer",
+        "offer_declined",
         "hired",
         "rejected",
         "withdrawn",
@@ -131,8 +200,21 @@ class JobApplicationUpdate(BaseModel):
         return self
 
 
+ApplicationGroup = Literal["all", "active", "screening", "interview", "offer", "hired", "ended"]
+
+
+class JobApplicationListItem(JobApplicationResponse):
+    candidate_name: str
+    job_title: str | None
+    organization_name: str | None
+    applied_at: datetime
+    request_number: str
+    is_legacy_request: bool
+
+
 class JobApplicationPage(BaseModel):
-    items: list[JobApplicationResponse]
+    items: list[JobApplicationListItem]
+    stage_counts: dict[ApplicationGroup, int]
     total: int
     limit: int
     offset: int

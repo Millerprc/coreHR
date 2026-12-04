@@ -77,6 +77,9 @@ describe("OrganizationWorkspace", () => {
             name: "合成集团",
             organization_type_code: "GROUP",
             status: "active",
+            leader_names: ["合成负责人甲", "合成负责人乙", "合成负责人丙"],
+            hrg_names: ["合成HRG甲", "合成HRG乙", "合成HRG丙"],
+            hrbp_names: ["不应展示的BP关系"],
             children: [
               {
                 id: secondOrganizationId,
@@ -140,6 +143,12 @@ describe("OrganizationWorkspace", () => {
     expect((await screen.findAllByText("合成集团")).length).toBeGreaterThan(0)
     expect(screen.getByText("730001")).toBeInTheDocument()
     expect(screen.getByText("集团", { selector: "td" })).toBeInTheDocument()
+    expect(screen.getByText("合成负责人甲、合成负责人乙、合成负责人丙", { selector: "td" })).toBeInTheDocument()
+    expect(screen.getByText("合成HRG甲、合成HRG乙、合成HRG丙", { selector: "td" })).toBeInTheDocument()
+    expect(screen.queryByText("不应展示的BP关系")).not.toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: "部门负责人" })).toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: "HRG" })).toBeInTheDocument()
+    expect(screen.queryByRole("columnheader", { name: "HRBP" })).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "添加变更" })).toBeDisabled()
 
     fireEvent.click(screen.getAllByText("查看")[0])

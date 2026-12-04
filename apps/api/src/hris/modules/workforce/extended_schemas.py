@@ -2,17 +2,21 @@
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 import json
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, computed_field
+from hris.core.config import get_settings
 
 from hris.modules.workforce.person_corrections_schemas import PersonFieldVersionResponse
 
 
 class LegalEntityCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     code: str = Field(min_length=1, max_length=50)
     name: str = Field(min_length=1, max_length=200)
     registered_name: str | None = Field(default=None, max_length=300)
@@ -20,6 +24,12 @@ class LegalEntityCreate(BaseModel):
     registration_number: str | None = Field(default=None, max_length=100)
     effective_from: date
     effective_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "LegalEntityCreate":
+        if self.effective_to is not None and self.effective_to < self.effective_from:
+            raise ValueError("结束日期不能早于开始日期")
+        return self
 
 
 class LegalEntityResponse(BaseModel):
@@ -34,6 +44,43 @@ class LegalEntityResponse(BaseModel):
     status: str
     effective_from: date
     effective_to: date | None
+
+    @computed_field
+    @property
+    def effective_status(self) -> Literal["not_yet_effective", "effective", "expired"]:
+        # ORG-LEGAL-STATUS-20261201: date validity is independent of management status.
+        today = datetime.now(ZoneInfo(get_settings().business_timezone)).date()
+        if self.effective_from > today:
+            return "not_yet_effective"
+        if self.effective_to is not None and self.effective_to < today:
+            return "expired"
+        return "effective"
+
+
+class LegalEntityStatusChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["active", "inactive"]
+
+
+class LegalEntityEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    code: str | None = Field(default=None, min_length=1, max_length=50)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    registered_name: str | None = Field(default=None, max_length=300)
+    country_code: str | None = Field(default=None, min_length=2, max_length=3)
+    registration_number: str | None = Field(default=None, max_length=100)
+    effective_from: date | None = None
+    effective_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "LegalEntityEdit":
+        for field in ("code", "name", "country_code", "effective_from"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field}不能为空")
+        if self.effective_from and self.effective_to and self.effective_to < self.effective_from:
+            raise ValueError("结束日期不能早于开始日期")
+        return self
 
 
 JobDimensionType = Literal["LEVEL", "GRADE", "CLASS", "SEQUENCE", "DUTY", "FAMILY", "CATEGORY", "SUBCATEGORY"]
@@ -238,6 +285,9 @@ class PersonCreate(BaseModel):
 
 class PersonResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    nickname: str | None = None
+    first_work_date: date | None = None
+    notes: str | None = None
 
     id: UUID
     employee_number: str | None
@@ -254,6 +304,13 @@ class PersonResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class PersonListResponse(PersonResponse):
+    # PEOPLE-LIST-20261201: list-only current employment summary.
+    primary_organization_name: str | None = None
+    primary_job_name: str | None = None
+    hire_date: date | None = None
 
 
 class PersonUpdate(BaseModel):
@@ -358,6 +415,10 @@ class EmploymentAssignmentCreate(BaseModel):
 
 class EmploymentAssignmentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    level_id: UUID | None = None
+    grade_id: UUID | None = None
+    level_code: str | None = None
+    grade_code: str | None = None
 
     id: UUID
     employment_id: UUID
@@ -575,3 +636,25 @@ class PageResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class SnapshotHistoryBatch(HeadcountSnapshotBatchResponse):
+    created_at: datetime
+    row_count: int
+
+
+class SnapshotHistoryPage(PageResponse):
+    items: list[SnapshotHistoryBatch]
+
+
+class SnapshotHistoryLine(BaseModel):
+    id: UUID
+    organization_code: str
+    job_code: str
+    planned_count: Decimal | None
+    plan_version: int | None
+    person_count: int
+
+
+class SnapshotHistoryLinePage(PageResponse):
+    items: list[SnapshotHistoryLine]

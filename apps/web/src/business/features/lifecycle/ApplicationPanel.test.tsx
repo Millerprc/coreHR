@@ -13,6 +13,53 @@ const page = (items: readonly unknown[]) => ({ items, total: items.length, limit
 describe("ApplicationPanel", () => {
   beforeEach(() => vi.restoreAllMocks())
 
+  it.each([["interview","面试管理","面试失败"],["offer","Offer 管理","拒绝 Offer"]] as const)(
+    "serves a focused %s workspace without cross-stage registration", async (status,title,action) => {
+      const fetchMock = vi.fn(async (url: RequestInfo | URL,init?: RequestInit) => {
+        if(init?.method==="PATCH")return Response.json({})
+        return Response.json({items:[{id:"synthetic",candidate_name:"演示",applied_at:"2026-12-03T03:00:00Z",status}],
+          total:1,limit:10,offset:0,stage_counts:{[status]:1,all:1}})
+      })
+      vi.stubGlobal("fetch",fetchMock)
+      render(<ApplicationPanel token="demo" canAdmin workspaceStage={status}/>)
+      expect(await screen.findByRole("heading",{name:title})).toBeInTheDocument()
+      fireEvent.click(await screen.findByRole("button",{name:"查看详情"}))
+      expect(fetchMock.mock.calls[0][0]).toContain("stage_group="+status)
+      expect(screen.queryByRole("group",{name:"按应聘环节筛选"})).not.toBeInTheDocument()
+      expect(screen.queryByRole("button",{name:"登记应聘"})).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button",{name:action}))
+      await waitFor(()=>expect(fetchMock.mock.calls.some(([,init])=>init?.method==="PATCH" &&
+        JSON.parse(String(init.body)).status===(status==="offer"?"offer_declined":"rejected"))).toBe(true))
+    })
+
+  it("filters and pages by submitted records while keeping global counts and Shanghai time", async () => {
+    const counts = {all:22, active:19, screening:0, interview:2, offer:0, hired:0, ended:1}
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost")
+      const group = url.searchParams.get("stage_group") as keyof typeof counts
+      const row = {id:"synthetic", candidate_name:"合成人员",job_title:"合成职位",organization_name:"合成部门",
+        status:group==="ended"?"withdrawn":"active",paused:group!=="ended",attempt_no:2,applied_at:"2026-12-02T17:20:00Z"}
+      return Response.json({items:[row],total:counts[group],stage_counts:counts,limit:10,offset:Number(url.searchParams.get("offset"))})
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    render(<ApplicationPanel token="test" canAdmin={false}/>)
+    expect(await screen.findByText("合成职位")).toBeInTheDocument()
+    const resumeLink=screen.getByRole("link",{name:"合成人员"})
+    expect(resumeLink).toHaveAttribute("href","#resume-screening/synthetic")
+    expect(resumeLink).toHaveAttribute("target","_blank")
+    expect(resumeLink).toHaveAttribute("rel","opener")
+    expect(screen.getByText("2026-12-03 01:20")).toBeInTheDocument()
+    expect(screen.getByText("暂停推进")).toBeInTheDocument()
+    expect(screen.getByText("第 2 次")).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle("2"))
+    await waitFor(()=>expect(fetchMock.mock.calls.some(([url])=>String(url).includes("offset=10"))).toBe(true))
+    fireEvent.click(screen.getByRole("button",{name:/已结束.*1/}))
+    expect(await screen.findByText("已撤回")).toBeInTheDocument()
+    expect(fetchMock.mock.lastCall?.[0]).toContain("stage_group=ended&limit=10&offset=0")
+    expect(screen.getByRole("button",{name:/全部.*22/})).toHaveAttribute("aria-pressed","false")
+    expect(screen.queryByRole("button",{name:"登记应聘"})).not.toBeInTheDocument()
+  })
+
   it("confirms an offer through the pending-start hire command", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
@@ -28,6 +75,8 @@ describe("ApplicationPanel", () => {
       }]))
       if (path.includes("/lifecycle/applications?")) return Response.json(page([{
         id: "application-1",
+        is_legacy_request:true, candidate_name:"Synthetic candidate", job_title:"测试职位",
+        organization_name:"测试部门", applied_at:"2026-12-02T17:20:00Z", attempt_no:1,
         candidate_id: "candidate-1",
         recruitment_request_id: "request-1",
         status: "offer",
@@ -78,6 +127,7 @@ describe("ApplicationPanel", () => {
 
     render(<ApplicationPanel token="synthetic-token" canAdmin />)
 
+    fireEvent.click(await screen.findByRole("button", { name: "查看详情" }))
     fireEvent.click(await screen.findByRole("button", { name: "确认录用" }))
     const dialog = await screen.findByRole("dialog", { name: "确认录用并创建待入职档案" })
     fireEvent.change(within(dialog).getByLabelText("计划入职日期"), {

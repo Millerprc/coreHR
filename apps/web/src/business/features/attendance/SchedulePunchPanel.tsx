@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate, businessTimestamp } from "../../../shared/businessDate"
 import { Alert, Button, Empty, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -16,7 +18,6 @@ interface SchedulePunchPanelProps {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
 
 
 export function SchedulePunchPanel({ token, canAdmin }: SchedulePunchPanelProps) {
@@ -123,13 +124,13 @@ export function SchedulePunchPanel({ token, canAdmin }: SchedulePunchPanelProps)
       { title: "班次", dataIndex: "shift_id", render: (value) => shifts.find((item) => item.id === value)?.name ?? value },
       { title: "来源", dataIndex: "source", width: 100 },
       { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{value}</Tag> },
-      { title: "操作", width: 100, render: (_value, row) => canAdmin && row.status === "active" ? <Button type="link" danger loading={saving} onClick={() => void cancelSchedule(row)}>取消</Button> : null },
+      { title: "操作", width: 100, render: (_value, row) => canAdmin && row.status === "active" ? <Button type="link" size="small" danger loading={saving} onClick={() => void cancelSchedule(row)}>取消</Button> : null },
     ]} />
 
-    <div className="panel-heading"><div><Typography.Title level={4}>打卡记录</Typography.Title><Typography.Text type="secondary">来源记录号保证幂等；手工补录必须携带明确 UTC 偏移；冻结账期不允许补录。</Typography.Text></div>{canAdmin && <Button onClick={() => { setPunchError(null); setPunchOpen(true) }}>手工补录</Button>}</div>
+    <div className="panel-heading"><div><Typography.Title level={4}>打卡记录</Typography.Title><Typography.Text type="secondary">来源记录号保证幂等；手工补录必须携带明确 UTC 偏移；冻结账期不允许补录。</Typography.Text></div>{canAdmin && <Button type="primary" onClick={() => { setPunchError(null); setPunchOpen(true) }}>手工补录</Button>}</div>
     <Table size="small" loading={loading} rowKey="id" dataSource={[...punches]} columns={[
       { title: "员工", dataIndex: "employment_id", render: (value) => employmentName(value) },
-      { title: "打卡时间", dataIndex: "punched_at", width: 210, render: (value) => new Date(value).toLocaleString() },
+      { title: "打卡时间", dataIndex: "punched_at", width: 210, render: (value) => businessTimestamp(value) },
       { title: "类型", dataIndex: "punch_type", width: 90, render: (value) => value === "in" ? "上班" : value === "out" ? "下班" : "未指定" },
       { title: "来源", dataIndex: "source", width: 100 },
       { title: "来源记录号", dataIndex: "source_record_id", ellipsis: true },
@@ -138,7 +139,7 @@ export function SchedulePunchPanel({ token, canAdmin }: SchedulePunchPanelProps)
     <Modal title="新增排班" open={scheduleOpen} okText="保存" confirmLoading={saving} onOk={() => scheduleForm.submit()} onCancel={() => setScheduleOpen(false)}>
       <Form form={scheduleForm} layout="vertical" requiredMark={false} onFinish={(values) => void createSchedule(values)}>
         <Form.Item label="员工劳动关系" name="employment_id" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={employmentOptions} /></Form.Item>
-        <Form.Item label="日期" name="work_date" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+        <Form.Item label="日期" name="work_date" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
         <Form.Item label="班次" name="shift_id" rules={[{ required: true }]}><Select options={shiftOptions} /></Form.Item>
       </Form>
     </Modal>

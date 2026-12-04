@@ -1,5 +1,7 @@
 # 第一阶段人员档案字段实施计划
 
+> 本计划保留 PER 编号、依赖和当期 UAT 边界；不是现行任务分派。后续字段、简历和家属能力见[人员档案需求](../requirements/WFC-workforce-core/WFC-people/WFC-PEOPLE-F001-person-profile.md)。
+>
 > 状态：`IMPLEMENTED / READY_FOR_USER_REVIEW`
 > 日期：2026-08-12
 > 依据：[人员档案领域规范](../01-foundation/07-人员档案领域规范.md)、[人员字段验收包](../input-packs/05-personnel-record-field-acceptance.md)、[EHR装配方案](../migration/ehr-corehr-assembly-plan.md)
@@ -279,7 +281,7 @@ PER-001～PER-014
 | 敏感批量迁移 | `HOLD` | 必须使用独立加密暂存链路，禁止复用普通导入JSON |
 | 脱敏样例业务UAT与真实迁移 | `HOLD` | 等待用户在本机提供脱敏样例并批准迁移窗口 |
 
-## 5. MinimaxCode任务卡规则
+## 5. 历史任务卡格式（不再向 MinimaxCode 分派）
 
 如果后续交由MinimaxCode并行开发，每次只下发一个`PER-xxx`任务，必须附：
 

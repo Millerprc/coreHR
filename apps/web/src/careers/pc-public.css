@@ -1,0 +1,59 @@
+/* PC-CAREERS 1440 原稿的 1200 版心；内容和插图分开，文字及职位仍可交互。 */
+.pc-intro,.pc-home-metrics,.pc-team-section,.pc-campus-hero,.pc-batches,.pc-campus-notes,.pc-jobs-head,.pc-jobs-search,.pc-careers .job-workspace{padding-inline:var(--pc-pad)}
+.pc-intro{padding-top:44px;background:#f7f8fa}
+.pc-home-banner{display:grid;grid-template-columns:minmax(0,640fr) minmax(0,536fr);gap:24px;background:linear-gradient(90deg,#fff3e0,#fff);border-radius:16px;overflow:hidden;min-height:376px}
+.pc-home-banner>div{padding:44px clamp(24px,3.4vw,48px)}
+.pc-home-banner img{display:block;width:100%;height:376px;object-fit:cover;border-radius:12px}
+.pc-home-banner h1,.pc-campus-hero h1{font-size:36px;line-height:1.44;color:#291c09;margin:14px 0}
+.pc-home-banner p,.pc-campus-hero p{color:#62656a;margin:0;font-size:16px}
+.pc-hero-stats{display:flex;flex-wrap:wrap;gap:clamp(16px,3vw,40px);margin-top:14px}
+.pc-hero-stats b,.pc-stat-row b{display:block;font-size:24px;color:#291c09}
+.pc-hero-stats small,.pc-stat-row small,.pc-team-row small,.pc-search-tip{font-size:12px;color:#62656a}
+.pc-landing .pc-search-box,.pc-search-line{display:flex;align-items:center;gap:20px;width:100%;max-width:none;border:1px solid #e6e7e9;background:white;padding:18px 20px;border-radius:16px}
+.pc-landing .pc-search-box{min-height:92px;margin:20px 0}.pc-landing .pc-search-box>div:last-child{flex:1;margin:0;min-width:0}
+.pc-search-box .ant-input,.pc-search-line .ant-input{min-width:0;font-size:14px}
+.pc-search-box .ant-btn,.pc-search-line .ant-btn{height:44px;padding-inline:24px}
+.pc-landing .pc-search-box .ant-segmented-item-label,.pc-search-line .ant-segmented-item-label{padding:6px 14px}
+.pc-search-tip{display:block;line-height:19px}
+.pc-home-metrics{padding-top:56px;background:white}
+.pc-home-metrics header,.pc-team-section header,.pc-batches>header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.pc-home-metrics h2,.pc-team-section h2{font-size:26px;line-height:38px}
+.pc-home-metrics p,.pc-team-section p,.pc-batches>header p{margin:0;color:#62656a;font-size:14px}
+.pc-stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:26px}
+.pc-stat-row>div{padding:0 36px;min-height:71px;border-left:1px solid #e6e7e9}.pc-stat-row>div:first-child{padding-left:0;border:0}
+.pc-stat-row b{font-size:32px}.pc-stat-row small,.pc-team-row small{display:block;margin-top:6px}
+.pc-team-section{background:#f7f8fa;padding-block:56px}
+@media (min-width:1248px){.pc-team-section{min-height:429px}}
+.pc-team-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin-top:24px}
+.pc-team-row img{width:100%;aspect-ratio:285/196;object-fit:cover;display:block;border-radius:12px}
+.pc-team-row h3{font-size:15px;margin:12px 0 0}
+.pc-team-index{font-size:12px;color:#62656a;margin-top:12px}.pc-team-index button{border:0;background:none;color:inherit;text-decoration:underline}
+.pc-campus-hero{display:grid;grid-template-columns:minmax(0,632fr) minmax(0,520fr);gap:48px;align-items:center;padding-block:48px}
+.pc-campus-hero img{width:100%;height:260px;object-fit:cover;border-radius:12px}.pc-campus-actions{display:flex;gap:12px;margin-top:14px}
+.pc-campus-actions .ant-btn{height:42px}
+.pc-campus h2{font-size:24px;color:#291c09}
+.pc-batches{padding-block:40px 8px;background:#f7f8fa}
+.pc-campus .pc-batch-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:20px}
+.pc-campus .pc-batch-grid article{background:white;padding:20px;min-height:208px;border:1px solid #e6e7e9}
+.pc-batch-grid article>header{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.pc-campus .pc-batch-grid h3{font-size:17px;margin:0}.pc-batch-grid article p,.pc-campus-notes>p{font-size:13px;color:#62656a}
+.pc-campus-notes{padding-block:40px}.pc-campus-notes.faq{background:#f7f8fa;padding-bottom:64px}
+.pc-campus-notes .home-notes{border:0;margin-top:18px;padding:0}.pc-campus-notes .home-notes h2{display:none}
+.pc-campus-notes details{background:white;padding:12px 20px;border:1px solid #e6e7e9;border-radius:10px;margin-bottom:8px}
+.pc-campus-notes summary{font-weight:600;font-size:15px}
+.pc-campus>.home-banner,.pc-landing>.home-banner,.pc-landing>.home-notes{margin-inline:var(--pc-pad)}
+.pc-jobs-head{background:white;padding-block:36px 28px}.pc-jobs-head h1{font-size:30px;color:#291c09}.pc-jobs-head p{font-size:14px;color:#62656a;margin:10px 0 0}
+.pc-jobs-head.batch{padding-block:28px 24px}.pc-jobs-head.batch h1{font-size:28px}.pc-breadcrumb{font-size:13px;color:#62656a;display:flex;gap:12px;align-items:center;margin-bottom:16px}.pc-breadcrumb button,.pc-batch-title button{font:inherit;color:inherit;border:0;background:transparent;padding:0}.pc-batch-title{display:flex;align-items:center;justify-content:space-between;gap:10px}.pc-batch-title button{color:#935300;font-size:14px}
+.pc-jobs-head .pc-batch-facts{padding:0;margin-top:16px;font-size:13px}
+.pc-jobs-search{padding-bottom:24px;background:white}.pc-jobs-search .pc-search-line{background:#f4f5f6;min-height:64px;padding:8px 14px;border-radius:12px}.pc-search-line .ant-input-affix-wrapper{flex:1;min-width:0;background:transparent;border:none;box-shadow:none}
+.pc-suggestions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;font-size:13px;color:#62656a}.pc-suggestions button{border:0;border-radius:6px;padding:5px 9px;font-size:12px;color:inherit;background:#f2f3f4}
+.pc-careers .portal-content .job-workspace{padding-block:24px 64px;background:#f7f8fa;grid-template-columns:240px minmax(0,1fr);gap:24px}
+.pc-careers .job-workspace .channel-panel{background:white;padding:20px;gap:20px}
+.pc-filter-title{display:flex;align-items:center;justify-content:space-between}.pc-filter-title h2{font-size:15px}.pc-filter-title button{font-size:13px;border:0;background:none;color:#935300}
+.pc-filter-group{display:grid;gap:4px}.pc-filter-group strong{font-size:13px;margin-bottom:6px}.pc-filter-group button{background:none;border:0;text-align:left;color:#62656a;padding:7px 8px;font-size:13px;border-radius:6px}
+.pc-filter-group button[aria-pressed=true]{background:#fff2d9;color:#935300;font-weight:600}
+.pc-careers .jobs-list .list-summary{border:0;min-height:34px}.pc-careers .jobs-list .careers-card{background:white;margin-top:16px;padding:20px 24px;gap:10px}
+.pc-careers .careers-card .job-title{font-size:17px}.pc-careers .careers-card .salary{font-size:15px;color:#935300}
+.pc-jobs-head:not(.batch) h1{line-height:43px}.pc-jobs-search .ant-segmented-item-label{line-height:25px}
+.pc-job-bottom{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid #e6e7e9;padding-top:10px}.pc-job-bottom small,.pc-job-tags,.pc-excerpt{font-size:13px;color:#62656a}
+@media (min-width:761px) and (max-width:980px){.pc-home-banner>div{padding-inline:24px}.pc-careers .portal-content .job-workspace{grid-template-columns:185px minmax(0,1fr)}.pc-campus .pc-batch-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pc-landing .pc-search-box,.pc-search-line{gap:8px}}

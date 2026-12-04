@@ -4,7 +4,7 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.database import get_db
@@ -16,7 +16,6 @@ from hris.modules.workforce.personnel_schemas import (
     EducationRecordUpdate,
     EmergencyContactCreate,
     EmergencyContactResponse,
-    EmergencyContactUpdate,
     FamilyMemberCreate,
     FamilyMemberResponse,
     FamilyMemberUpdate,
@@ -26,6 +25,8 @@ from hris.modules.workforce.personnel_schemas import (
     PersonContactCreate,
     PersonContactResponse,
     PersonContactUpdate,
+    PersonalContactFieldWrite,
+    PersonalContactKind,
     PersonDocumentCreate,
     PersonDocumentResponse,
     PersonDocumentUpdate,
@@ -36,6 +37,9 @@ from hris.modules.workforce.personnel_schemas import (
     WorkExperienceCreate,
     WorkExperienceResponse,
     WorkExperienceUpdate,
+    ProjectExperienceCreate,
+    ProjectExperienceUpdate,
+    ProjectExperienceResponse,
 )
 from hris.modules.workforce.personnel_service import PersonnelService
 
@@ -121,6 +125,15 @@ async def create_contact(
     return PersonContactResponse.model_validate(
         await service(db, user, request).create_contact(person_id, payload)
     )
+
+
+@router.put("/{person_id}/personal-contact-fields/{kind}", status_code=204)
+async def set_personal_contact_field(
+    person_id: UUID, kind: PersonalContactKind, payload: PersonalContactFieldWrite,
+    request: Request, db: DbSession, user: SensitiveEditor,
+) -> Response:
+    await service(db, user, request).set_personal_contact_field(person_id, kind, payload)
+    return Response(status_code=204)
 
 
 @router.get("/{person_id}/contacts", response_model=list[PersonContactResponse])
@@ -367,26 +380,6 @@ async def update_address(
     )
 
 
-@router.patch("/{person_id}/emergency-contacts/{record_id}", response_model=EmergencyContactResponse)
-async def update_emergency_contact(
-    person_id: UUID,
-    record_id: UUID,
-    payload: EmergencyContactUpdate,
-    request: Request,
-    db: DbSession,
-    user: SensitiveEditor,
-) -> object:
-    return await _update_record(
-        person_id=person_id,
-        record_type="emergency_contact",
-        record_id=record_id,
-        payload=payload,
-        request=request,
-        db=db,
-        user=user,
-    )
-
-
 @router.patch("/{person_id}/education-records/{record_id}", response_model=EducationRecordResponse)
 async def update_education_record(
     person_id: UUID,
@@ -427,6 +420,22 @@ async def update_work_experience(
     )
 
 
+@router.post("/{person_id}/project-experiences", response_model=ProjectExperienceResponse, status_code=201)
+async def create_project_experience(person_id: UUID, payload: ProjectExperienceCreate, request: Request, db: DbSession, user: SensitiveEditor):
+    return await service(db, user, request).create_project_experience(person_id, payload)
+
+
+@router.get("/{person_id}/project-experiences", response_model=list[ProjectExperienceResponse])
+async def list_project_experiences(person_id: UUID, request: Request, db: DbSession, user: SensitiveViewer):
+    return await service(db, user, request).list_project_experiences(person_id)
+
+
+@router.patch("/{person_id}/project-experiences/{record_id}", response_model=ProjectExperienceResponse)
+async def update_project_experience(person_id: UUID, record_id: UUID, payload: ProjectExperienceUpdate, request: Request, db: DbSession, user: SensitiveEditor):
+    return await _update_record(person_id=person_id, record_type="project_experience", record_id=record_id,
+        payload=payload, request=request, db=db, user=user)
+
+
 @router.patch("/{person_id}/family-members/{record_id}", response_model=FamilyMemberResponse)
 async def update_family_member(
     person_id: UUID,
@@ -456,6 +465,7 @@ async def update_family_member(
         | EmergencyContactResponse
         | EducationRecordResponse
         | WorkExperienceResponse
+        | ProjectExperienceResponse
         | FamilyMemberResponse
     ),
 )

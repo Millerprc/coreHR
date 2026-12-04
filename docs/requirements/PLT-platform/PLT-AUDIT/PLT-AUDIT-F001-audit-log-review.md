@@ -6,7 +6,7 @@
 > 版本：v0.1
 > 产品Owner：MillerMax（产品决策人）
 > 业务Owner：产品决策人 MillerMax 兼任（仓库内没有记录企业侧合规 / 内控业务负责人；依据 `docs/01-foundation/03-项目决策.md` D-066）
-> 上级需求：[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §5.1 Platform Kernel 职责（账号权限、审计）；[16-coreHR产品总体PRD](../01-foundation/16-coreHR产品总体PRD.md) §7 质量门槛（可追溯）
+> 上级需求：[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §5.1 Platform Kernel 职责（账号权限、审计）；[16-coreHR产品总体PRD](../../../01-foundation/16-coreHR产品总体PRD.md) §7 质量门槛（可追溯）
 > 依赖功能：无（本功能是审计读取的唯一入口，其它模块只写入审计行）
 > 最后更新：2026-10-24
 
@@ -237,7 +237,7 @@
   - 筛选区文案：标签「时间范围」「操作类型」「对象类型」「追踪 ID」「操作人」（`:240`、`:248`、`:262`、`:271`、`:280`）；占位符「开始日期 / 结束日期」「全部操作」「例如 user」「例如 trace-0001」「全部操作人」。
 - 无权限或未启用模块时：侧栏不渲染该入口（`navigation.ts:69-74`）；已进入页面但接口 403 时显示顶部可关闭错误条，不做整页拒绝态（本页面的 403 兜底是错误条而非 `WorkspaceDenied`，见 §10.2）。
 - 宿主页：列表。数据治理分组下的独立宿主页，无页内页签（画板登记表 `tabs: []`）。
-- 交互载体：`NOT_APPLICABLE`。审计日志是只读宿主页：筛选、分页与导出都在当前标签页内完成，不引入 Modal / Drawer / 新标签页等额外载体（`AuditLogWorkspace.tsx:136-139` 的注释；[Ant Design 页面与交互载体规范](../design/antd-page-interaction-standard.md)）。单条详情抽屉属待确认项，见 §18 Q-03。
+- 交互载体：`NOT_APPLICABLE`。审计日志是只读宿主页：筛选、分页与导出都在当前标签页内完成，不引入 Modal / Drawer / 新标签页等额外载体（`AuditLogWorkspace.tsx:136-139` 的注释；[Ant Design 页面与交互载体规范](../../../design/antd-page-interaction-standard.md)）。单条详情抽屉属待确认项，见 §18 Q-03。
 - 选择理由：审计日志没有表单、没有写操作，不满足 Modal / Drawer / NEW_TAB 任一载体的适用前提；规范 §10.1 要求「必须且只能选择一个主载体」，本功能的载体是宿主页本身，如后续按 P-02 决定加详情抽屉，需同步在本节补登 `DRAWER`。
 - 路由或深链接：宿主页为 hash 路由 `#audit`（`navigation.ts:126-132` 的 `workspaceFromHash` 统一处理）；刷新后回到同一受权资源。
 - Pencil源文件：`C:\Users\83289\Documents\HRMS\coreHR.pen`（Pencil 2.17）。

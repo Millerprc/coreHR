@@ -35,6 +35,7 @@ export default defineConfig({
       input: {
         overview: "index.html",
         business: "business.html",
+        careers: "careers.html",
       },
     },
   },

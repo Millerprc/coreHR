@@ -49,11 +49,26 @@ async def get_current_session(
     if row is None:
         raise ApiError(status_code=401, code="SESSION_INVALID", message="登录状态无效或已过期")
     user, session = row
+    if user.demo_phone_digest:
+        from hris.modules.platform.roster_demo import demo_account_eligible
+
+        if not await demo_account_eligible(db, user):
+            raise ApiError(status_code=401, code="SESSION_INVALID", message="员工演示登录不可用")
     session.last_seen_at = now
     return user, session
 
 
-CurrentSession = Annotated[tuple[UserAccount, UserSession], Depends(get_current_session)]
+# 初始口令只能访问账号资料、改密和退出；业务路由默认继续使用受保护的 CurrentSession。
+PasswordSetupSession = Annotated[tuple[UserAccount, UserSession], Depends(get_current_session)]
+
+
+async def require_ready_session(current: PasswordSetupSession) -> tuple[UserAccount, UserSession]:
+    if current[0].must_change_password:
+        raise ApiError(status_code=403, code="PASSWORD_CHANGE_REQUIRED", message="请先修改初始密码")
+    return current
+
+
+CurrentSession = Annotated[tuple[UserAccount, UserSession], Depends(require_ready_session)]
 
 
 async def granted_permission_codes(

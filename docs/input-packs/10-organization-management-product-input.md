@@ -1,6 +1,6 @@
 # 组织管理产品需求输入稿
 
-> 状态：`CONTEXT_GATHERING / NOT_READY_FOR_DEVELOPMENT`  
+> 状态：`HISTORICAL_INPUT`（保留原始提问和示例，不作现行验收清单）。实际菜单以 `apps/web/src/business/navigation.ts` 为准；职位按[现行分类与区间](../requirements/WFC-workforce-core/WFC-position/WFC-POSITION-F002-position-classification-and-ranges.md)，人员伙伴按[HRG 唯一来源](../requirements/WFC-workforce-core/ORG-HRG-UNIFIED-20261201-single-partner-source.md)维护。
 > 版本：v0.5  
 > 首次记录：2026-08-19  
 > 最近更新：2026-08-19  

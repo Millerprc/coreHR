@@ -1,5 +1,6 @@
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+// UI-BUTTON-20261201: 操作组支持换行与8px间距，统一主次及行操作按钮。
 import {
   Alert,
   Button,
@@ -28,7 +29,7 @@ import {
   nextDate,
   today,
 } from "./position-data"
-import { downloadCsv, PositionDataImport } from "./PositionDataImport"
+import { downloadPositionExcel, PositionDataImport } from "./PositionDataImport"
 
 // Requirement: WFC-POSITION-R20261118 — 六类资料独立维护，父级必须人工选择，不预置映射。
 export function PositionBasicData({
@@ -171,8 +172,6 @@ export function PositionBasicData({
     }
   }
   const parent = parentType(type)
-  const template =
-    "dimension_type,code,name,parent_dimension_type,parent_dimension_code,sort_order,status,effective_from,change_reason,notes\r\n"
   return (
     <section className="workspace-section">
       {confirmContext}
@@ -188,7 +187,7 @@ export function PositionBasicData({
           label: dimensionLabels[key],
         }))}
       />
-      <Space wrap>
+      <Space wrap size={8}>
         <label>
           按日期查看
           <Input
@@ -198,11 +197,8 @@ export function PositionBasicData({
             onChange={(e) => setDate(e.target.value)}
           />
         </label>
-        <Button disabled={!canAdmin} type="primary" onClick={() => edit(null)}>
-          新增{dimensionLabels[type]}
-        </Button>
-        <Button onClick={() => downloadCsv(`${type}-导入模板.csv`, template)}>
-          下载模板
+        <Button disabled={!canAdmin} onClick={() => void downloadPositionExcel(token, "job-dimensions", date, type).catch(e => setError(e instanceof Error ? e.message : "模板下载失败"))}>
+          下载Excel模板
         </Button>
         {canAdmin && (
           <PositionDataImport
@@ -213,6 +209,9 @@ export function PositionBasicData({
             onDone={() => setRevision((v) => v + 1)}
           />
         )}
+        <Button disabled={!canAdmin} type="primary" onClick={() => edit(null)}>
+          新增{dimensionLabels[type]}
+        </Button>
       </Space>
       {error && <Alert type="error" title={error} />}
       <Table<PositionDimension>
@@ -243,9 +242,9 @@ export function PositionBasicData({
           {
             title: "操作",
             render: (_, r) => (
-              <Space>
-              <Button type="link" disabled={!canAdmin || !r.edit_token || Boolean(r.effective_to && r.effective_to < today())} onClick={() => edit(r, true)}>编辑</Button>
-              <Button type="link" disabled={!canAdmin} onClick={() => edit(r)}>
+              <Space wrap size={8}>
+              <Button type="link" size="small" disabled={!canAdmin || !r.edit_token || Boolean(r.effective_to && r.effective_to < today())} onClick={() => edit(r, true)}>编辑</Button>
+              <Button type="link" size="small" disabled={!canAdmin} onClick={() => edit(r)}>
                 新增版本
               </Button>
               </Space>

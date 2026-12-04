@@ -1,0 +1,64 @@
+.cp-wrap{display:grid;gap:16px;max-width:760px;width:100%;align-content:start}
+.cp-wrap .cp-identity,.cp-wrap .cp-entry{display:flex;align-items:center;gap:16px;text-align:left;color:#242424;font:inherit;cursor:pointer;border:0}
+.cp-wrap button:focus-visible{outline:3px solid #a75600;outline-offset:3px}
+.cp-wrap .cp-identity{min-height:118px;padding:18px 22px;background:#fff2d9;border-radius:16px}
+.cp-wrap .ant-avatar{background:#ff9600;color:#291c09;font-size:24px;font-weight:700;flex:none}
+.cp-wrap strong,.cp-wrap small{display:block;overflow-wrap:anywhere}
+.cp-wrap strong{font-size:18px}.cp-identity strong{font-size:22px}
+.cp-wrap small{font-size:13px;color:#62656a;margin-top:5px}
+.cp-wrap .cp-menu{background:white}
+.cp-wrap .cp-entry{width:100%;min-height:80px;padding:15px 6px;border-bottom:1px solid #e6e7e9;background:white}
+.cp-entry:hover{background:#fffaf1}.cp-symbol{border-radius:12px;background:#fff2d9;color:#a85c00;display:grid;place-items:center;width:42px;height:42px;flex:none}
+.cp-symbol svg{width:22px}.cp-arrow{font-size:24px;color:#74767a;margin-left:auto}
+.cp-mobile-identity>.cp-identity{width:100%}
+.cp-form{margin:18px 0 26px}
+.cp-preview section,.cp-preview-id{padding:16px 0;border-bottom:1px solid #e6e7e9}
+.cp-preview-id{display:flex;align-items:center;gap:12px}.cp-preview-id .ant-avatar{background:#ff9600;color:#291c09}
+.cp-preview h3,.cp-preview h4{margin:0 0 5px}.cp-preview small,.cp-preview dt,.cp-preview-empty{color:#62656a}
+.cp-preview dl{margin:0}.cp-preview dl>div{display:grid;grid-template-columns:minmax(5em,26%) minmax(0,1fr);gap:12px;margin-top:8px}
+.cp-preview dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.cp-preview-row{margin-top:15px}
+.cp-group{padding:15px 0 18px;border-bottom:1px solid #eee}.cp-group h3{margin:0 0 14px;border-left:3px solid #ff9600;padding-left:9px}.cp-group:last-of-type{margin-bottom:16px}
+.cp-fields{display:grid;gap:0 16px;grid-template-columns:repeat(2,minmax(0,1fr))}.cp-fields .cp-wide{grid-column:1/-1}
+.cp-repeat{border-radius:9px;background:#fafafa;margin:0 0 12px;padding:10px 14px}.cp-repeat-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.cp-legacy{padding:10px 12px;background:#fff2d9;border-radius:6px}.cp-legacy p{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:540px){.cp-fields{grid-template-columns:minmax(0,1fr)}}
+/* PC-CAREERS：外层已负责资料与应聘两栏，档案内部始终单栏，长文件名可以换行。 */
+.cp-wrap{min-width:0;grid-template-columns:minmax(0,1fr)}
+.pc-profile-grid .cp-wrap{gap:20px}
+.cp-profile-card,.cp-resume-card{border:1px solid var(--pc-line);border-radius:12px;padding:clamp(16px,1.7vw,24px);background:white;min-width:0}
+.cp-profile-card .cp-identity{width:100%;min-height:64px;padding:0;background:transparent;gap:14px}
+.cp-profile-card .cp-identity span:not(.ant-avatar){min-width:0}
+.cp-profile-card .cp-arrow{font-size:18px}
+.cp-facts{margin:16px 0 0;padding-top:16px;border-top:1px solid var(--pc-line);display:grid;gap:12px;font-size:13px}
+.cp-facts>div{display:flex;justify-content:space-between;gap:12px}.cp-facts dt{color:var(--pc-muted);flex:none}.cp-facts dd{margin:0;overflow-wrap:anywhere;text-align:right}
+.cp-resume-card>header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.cp-resume-card h2{font-size:17px}
+.cp-resume-files{margin-top:16px}
+.cp-resume-files .candidate-files li{background:#f5f6f7;padding:14px;border-radius:8px;display:flex;align-items:start;flex-wrap:wrap;gap:8px}
+.cp-resume-files .candidate-files strong{width:100%;font-size:14px}
+.cp-resume-files .candidate-files .ant-space{margin:0;max-width:100%}
+.cp-resume-files .cp-file-upload{width:100%;min-height:78px;height:auto;white-space:normal;color:#975600}
+.cp-file-upload small{font-size:12px}
+.candidate-panel{padding:22px 0;border-top:1px solid var(--hair);overflow-wrap:anywhere}
+.candidate-panel h2{font-size:19px}.candidate-panel p{color:var(--sub);font-size:14px}
+.candidate-files{list-style:none;padding:0}.candidate-files li{margin:10px 0}.candidate-files .ant-space{margin-left:8px}
+/* 个人中心 PC 画板：头像和文件附属操作缩到侧栏尺度；移动端继续使用通讯录式入口。 */
+.pc-profile-grid .cp-identity .ant-avatar{background:linear-gradient(135deg,#ffb74d,#ff9200);color:white;font-size:22px}
+.pc-profile-grid .cp-identity strong{font-size:18px;color:#291c09}
+.pc-profile-grid .cp-identity small{font-size:12px}
+.pc-profile-grid .cp-identity .cp-arrow{display:none}
+.pc-profile-grid .cp-facts{gap:16px;line-height:19px}
+.pc-profile-grid .cp-resume-card h2,.pc-profile-grid .candidate-panel h2{font-size:16px;line-height:23px;margin:0}
+.pc-profile-grid .cp-resume-card>header .ant-btn{font-size:13px;padding:0;color:#aa6000}
+.cp-resume-files .candidate-files{display:grid;gap:14px;margin:0 0 14px}
+.cp-resume-files .candidate-files li{margin:0;align-items:center;gap:12px 4px;border-radius:10px;background:#f4f5f6}
+.cp-file-head{display:flex;width:100%;align-items:center;gap:12px}
+.cp-file-head>div{min-width:0}
+.cp-file-icon{width:36px;height:36px;border-radius:8px;background:#fff;display:grid;place-items:center;flex:none}
+.cp-file-icon svg{width:18px;fill:none;stroke:#935300;stroke-width:1.7}
+.cp-file-head strong{font-size:13px!important;line-height:19px}.cp-file-head small,.cp-file-upload small{font-size:11px}
+.cp-resume-files .candidate-files .ant-tag{border:0;background:#fff2d9;color:#935300;font-size:11px;border-radius:6px;margin:0;padding:2px 8px}
+.cp-resume-files .candidate-files .ant-space{margin-inline-start:auto;gap:6px}
+.cp-resume-files .candidate-files .ant-btn{padding:0;height:auto;font-size:12px;border:0;background:transparent;box-shadow:none;color:#935300}
+.cp-resume-files .candidate-files .ant-btn-dangerous{color:#c83234}
+.cp-resume-files .cp-file-upload{min-height:82px;border-radius:10px}

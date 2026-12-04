@@ -11,6 +11,11 @@
 - [17-模块功能需求文档规范.md](./17-模块功能需求文档规范.md)
 - [10-代码结构与编码规范.md](./10-代码结构与编码规范.md)
 - [Ant Design页面与交互载体规范](../design/antd-page-interaction-standard.md)
+- [当前文档与功能核对](../review/document-function-audit-2026-12-03.md)
+- [当前运行架构](../architecture/product-architecture.md)
+
+以下为当时版本的审查证据，不是当前版本的功能清单：
+
 - [平台内核架构适配审查](../review/platform-kernel-architecture-fit-review-2026-08-18.md)
 - [foundation文档重新定基线报告](../review/foundation-document-rebaseline-2026-08-18.md)
 - [一至三阶段整体Review报告](../review/phase-1-3-overall-review-2026-08-12.md)

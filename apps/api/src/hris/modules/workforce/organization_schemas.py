@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from hris.core.concurrency import VersionCommand
 
@@ -158,6 +158,9 @@ class OrganizationTreeNode(BaseModel):
     name: str
     organization_type_code: str
     status: str
+    # ORG-CONTACTS-20261201: list contacts follow the tree's effective date.
+    leader_names: list[str] = Field(default_factory=list)
+    hrg_names: list[str] = Field(default_factory=list)
     children: list["OrganizationTreeNode"] = Field(default_factory=list)
 
 
@@ -173,9 +176,17 @@ class OrganizationLeaderSet(EffectivePeriod):
 
 class BpMembershipCreate(EffectivePeriod):
     person_id: UUID
-    bp_type: Literal["HRBP", "EBP", "TBP", "FBP"]
+    bp_type: Literal["EBP", "TBP", "FBP"]
     organization_ids: list[UUID] = Field(min_length=1)
     command: VersionCommand
+
+    @field_validator("bp_type", mode="before")
+    @classmethod
+    def reject_duplicate_hrg_entry(cls, value: object) -> object:
+        # ORG-HRG-UNIFIED-20261201: HRG has one source, the department relationship.
+        if value in ("HRBP", "HRG"):
+            raise ValueError("HRBP已统一为HRG，请在部门详情的HRG字段维护，不可通过BP身份重复创建")
+        return value
 
 
 class BpServiceScopeSet(EffectivePeriod):
@@ -194,7 +205,7 @@ class RelationSetView(BaseModel):
 class BpMembershipView(BaseModel):
     id: UUID
     person_id: UUID
-    bp_type: Literal["HRBP", "EBP", "TBP", "FBP"]
+    bp_type: Literal["EBP", "TBP", "FBP"]
     organization_ids: list[UUID]
     effective_from: date
     effective_to: date | None

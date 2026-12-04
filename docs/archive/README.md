@@ -7,4 +7,5 @@
 ## 归档批次
 
 - [2026-08-18 foundation重新定基线](./2026-08-18-foundation-rebaseline/README.md)
+- [2026-12-03 实现与文档核对归档](./2026-12-03-doc-reconciliation/README.md)
 

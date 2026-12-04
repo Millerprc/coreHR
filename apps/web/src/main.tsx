@@ -9,11 +9,15 @@ import React from "react"
 import ReactDOM from "react-dom/client"
 
 import App from "./App"
+import { buttonTheme } from "./buttonTheme"
+import "./buttons.css"
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ConfigProvider
+      button={{ autoInsertSpace: false }}
       theme={{
+        components: buttonTheme,
         token: {
           colorPrimary: "#2563eb",
           borderRadius: 8,

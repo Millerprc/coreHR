@@ -254,13 +254,13 @@ describe("职位资料拆分", () => {
     render(
       <PositionDataImport token="test" kind="jobs" onDone={() => undefined} />,
     )
-    fireEvent.click(screen.getByRole("button", { name: "导入 CSV" }))
-    fireEvent.change(screen.getByLabelText("选择CSV文件"), {
+    fireEvent.click(screen.getByRole("button", { name: "导入 Excel/CSV" }))
+    fireEvent.change(screen.getByLabelText("选择Excel或CSV文件"), {
       target: { files: [oldFile] },
     })
     expect(screen.getByRole("button", { name: "校验预览" })).toBeDisabled()
     expect(screen.getByRole("button", { name: /确认导入/ })).toBeDisabled()
-    fireEvent.change(screen.getByLabelText("选择CSV文件"), {
+    fireEvent.change(screen.getByLabelText("选择Excel或CSV文件"), {
       target: { files: [newFile] },
     })
     await waitFor(() =>
@@ -288,6 +288,18 @@ describe("职位资料拆分", () => {
         }),
       ),
     )
+    request.mockRestore()
+  })
+  it("previews Chinese category values using canonical English fields", async () => {
+    const request = vi.spyOn(client, "apiRequest").mockResolvedValue({ total: 1, valid: 1, errors: [], committed: false })
+    const file = new File([""], "categories.csv", { type: "text/csv" })
+    Object.defineProperty(file, "text", { value: async () => "dimension_type,code,name,parent_dimension_type,parent_dimension_code,status,effective_from\n 职位类（序列）,CAT1,合成分类,职位族,FAM1,启用,2026/11/30" })
+    render(<PositionDataImport token="test" kind="job-dimensions" dimensionType="CATEGORY" onDone={() => undefined} />)
+    fireEvent.click(screen.getByRole("button", { name: "导入 Excel/CSV" }))
+    fireEvent.change(screen.getByLabelText("选择Excel或CSV文件"), { target: { files: [file] } })
+    await waitFor(() => expect(screen.getByRole("button", { name: "校验预览" })).not.toBeDisabled())
+    fireEvent.click(screen.getByRole("button", { name: "校验预览" }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/api/v1/workforce/job-dimensions/import", "test", { method: "POST", body: { dry_run: true, rows: [{ dimension_type: "CATEGORY", code: "CAT1", name: "合成分类", parent_dimension_type: "FAMILY", parent_dimension_code: "FAM1", status: "active", effective_from: "2026-11-30" }] } }))
     request.mockRestore()
   })
 })

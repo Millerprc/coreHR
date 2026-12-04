@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessTimestamp } from "../../../shared/businessDate"
 import {
   Alert,
   Button,
@@ -18,7 +20,7 @@ import {
   Tag,
   Typography,
 } from "antd"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { ApiClientError } from "../../client"
 import { governanceApi } from "./api"
@@ -108,6 +110,8 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
   const [exportType, setExportType] = useState<ExportEntityType>("dictionary_item")
   const [exporting, setExporting] = useState(false)
   const [template, setTemplate] = useState<ImportTemplate | null>(null)
+  const templateGeneration = useRef(0)
+  const fileGeneration = useRef(0)
   const [fileName, setFileName] = useState("")
   const [rows, setRows] = useState<readonly CsvImportRow[]>([])
   const [fileInputKey, setFileInputKey] = useState(0)
@@ -137,14 +141,17 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
   }, [loadBatches])
 
   const loadTemplate = useCallback(async (entityType: ImportEntityType) => {
+    const generation = ++templateGeneration.current
+    fileGeneration.current += 1
     setTemplate(null)
     setRows([])
     setFileName("")
     setFileInputKey((current) => current + 1)
     try {
-      setTemplate(await governanceApi.template(token, entityType))
+      const result = await governanceApi.template(token, entityType)
+      if (generation === templateGeneration.current) setTemplate(result)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "模板加载失败")
+      if (generation === templateGeneration.current) setError(caught instanceof Error ? caught.message : "模板加载失败")
     }
   }, [token])
 
@@ -180,10 +187,17 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
   }
 
   async function readFile(file: File | undefined): Promise<void> {
+    const generation = ++fileGeneration.current
+    setRows([])
+    setFileName("")
     if (!file || !template) return
     setError(null)
     try {
-      const content = await file.text()
+      // EXCEL-OPTIONS-20261201: keep CSV compatibility and final governance validation unchanged.
+      if (!/\.(csv|xlsx)$/i.test(file.name) || !file.size || file.size > 4 * 1024 * 1024) throw new Error("请选择非空且不超过4MiB的.csv或.xlsx文件")
+      const content = file.name.toLowerCase().endsWith(".xlsx")
+        ? await governanceApi.readExcel(token, template.entity_type, file) : await file.text()
+      if (generation !== fileGeneration.current) return
       const parsed = csvToImportRows(
         content,
         template.columns,
@@ -192,26 +206,30 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
       setFileName(file.name)
       setRows(parsed)
     } catch (caught) {
+      if (generation !== fileGeneration.current) return
       setFileName("")
       setRows([])
-      setError(caught instanceof Error ? caught.message : "CSV读取失败")
+      setError(caught instanceof Error ? caught.message : "文件读取失败")
     }
   }
 
-  function downloadTemplate(): void {
+  async function downloadTemplate(): Promise<void> {
     if (!template) return
-    const content = `\uFEFF${["source_record_id", ...template.columns].join(",")}\r\n`
-    const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }))
-    const anchor = document.createElement("a")
-    anchor.href = url
-    anchor.download = `${template.entity_type}-template.csv`
-    anchor.click()
-    URL.revokeObjectURL(url)
+    try {
+      const { blob } = await governanceApi.excelTemplate(token, template.entity_type)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement("a")
+      try {
+        anchor.href = url
+        anchor.download = `${template.entity_type}-template.xlsx`
+        anchor.click()
+      } finally { URL.revokeObjectURL(url) }
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "模板下载失败") }
   }
 
   async function validateBatch(values: ImportFormValues): Promise<void> {
     if (!rows.length || !fileName) {
-      setError("请先选择并读取CSV文件")
+      setError("请先选择并读取Excel或CSV文件")
       return
     }
     setValidating(true)
@@ -279,7 +297,7 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
             主数据先校验、后执行。非法行进入拒绝报告，重复来源不会重复创建目标记录。
           </Typography.Paragraph>
         </div>
-        <Space wrap>
+        <Space wrap size={8}>
           <Button onClick={() => setExportOpen(true)}>导出当前主数据</Button>
           {canAdmin && <Button type="primary" onClick={openEditor}>新建导入批次</Button>}
         </Space>
@@ -301,7 +319,7 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
             {
               title: "创建时间",
               dataIndex: "created_at",
-              render: (value: string) => new Date(value).toLocaleString("zh-CN"),
+              render: (value: string) => businessTimestamp(value),
             },
             {
               title: "主数据类型",
@@ -327,7 +345,7 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
             },
             {
               title: "操作",
-              render: (_value, item) => <Button autoInsertSpace={false} onClick={() => void openDetail(item.id)}>查看</Button>,
+              render: (_value, item) => <Button type="link" size="small" autoInsertSpace={false} onClick={() => void openDetail(item.id)}>查看</Button>,
             },
           ]}
         />
@@ -368,13 +386,13 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
         okText="校验批次"
         okButtonProps={{ loading: validating, disabled: !rows.length }}
         onOk={() => form.submit()}
-        onCancel={() => setEditorOpen(false)}
+        onCancel={() => { fileGeneration.current += 1; setEditorOpen(false) }}
         destroyOnHidden
       >
         <Alert
           type="info"
           showIcon
-          title="人员基础档案仅接收工号、法定姓名、显示姓名和曾用名；证件、生日、联系方式、地址等敏感字段禁止放入该CSV。"
+          title="人员基础档案仅接收工号、法定姓名、显示姓名和曾用名；证件、生日、联系方式、地址等敏感字段禁止放入该Excel/CSV文件。"
         />
         <Form form={form} layout="vertical" requiredMark={false} onFinish={(values) => void validateBatch(values)}>
           <Form.Item label="主数据类型" name="entity_type" rules={[{ required: true }]}>
@@ -392,14 +410,15 @@ export function GovernanceWorkspace({ token, canAdmin }: GovernanceWorkspaceProp
             <Input placeholder="例如 ehr_dict_element" />
           </Form.Item>
           <Space orientation="vertical" size="middle" className="full-width">
-            <Button disabled={!template} onClick={downloadTemplate}>下载CSV模板</Button>
-            <label className="field-label" htmlFor="governance-csv-file">选择填写后的CSV文件</label>
+            <Button disabled={!template} onClick={() => void downloadTemplate()}>下载Excel模板</Button>
+            <label className="field-label" htmlFor="governance-csv-file">选择填写后的Excel或CSV文件</label>
             <input
               key={fileInputKey}
               id="governance-csv-file"
-              aria-label="选择CSV文件"
+              // EXCEL-OPTIONS-20261201: accessible label matches both supported formats.
+              aria-label="选择Excel或CSV文件"
               type="file"
-              accept=".csv,text/csv"
+              accept=".xlsx,.csv"
               onChange={(event) => void readFile(event.target.files?.[0])}
             />
             {rows.length > 0 && (

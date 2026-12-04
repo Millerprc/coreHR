@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -31,6 +31,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from hris.core.business_calendar import business_date
 from hris.modules.attendance.grant_service import AccrualRunResult, LeaveGrantService
 
 
@@ -82,7 +83,8 @@ class LeaveAccrualScheduler:
 
     async def run_once(self, today: date | None = None) -> AccrualRunResult:
         """跑一轮计提，返回计提结果；拿不到锁时直接返回空结果。"""
-        business_date = today or datetime.now(UTC).date()
+        # 按同一业务日选计提日和月份，避免 UTC+8 月初凌晨仍计入上月。
+        grant_day = today or business_date()
         async with self._session_factory() as session:
             locked = await session.scalar(
                 select(func.pg_try_advisory_xact_lock(self._settings.advisory_lock_key))
@@ -94,13 +96,13 @@ class LeaveAccrualScheduler:
                 return AccrualRunResult()
             service = LeaveGrantService(
                 session,
-                actor_id=self._settings.system_actor_id,
-                trace_id=f"leave-accrual-{business_date.isoformat()}",
+                actor_id=SYSTEM_ACTOR_ID,
+                trace_id=f"leave-accrual-{grant_day.isoformat()}",
             )
             result = await service.run_accrual(
-                period_code=self.period_code(business_date),
+                period_code=self.period_code(grant_day),
                 period_type=self._settings.period_type,
-                grant_date=business_date,
+                grant_date=grant_day,
                 auto_issue=self._settings.auto_issue,
             )
             for skip in result.skipped:

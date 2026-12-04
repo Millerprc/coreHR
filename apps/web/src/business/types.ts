@@ -2,6 +2,7 @@
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
 export interface UserProfile {
+  readonly must_change_password?: boolean
   readonly id: string
   readonly username: string
   readonly display_name: string

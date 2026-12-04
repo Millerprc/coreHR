@@ -272,6 +272,19 @@ async def test_historical_roster_returns_organization_and_assignment_of_that_tim
     assert row["employment_status"] == "active"
     assert row["hire_date"] == "2026-01-01"
 
+    # 调岗前一天仍属于旧组织，次日只属于新组织；列表与组织筛选使用相同边界。
+    for day, organization, other in [
+        ("2026-06-30", first_org, second_org),
+        ("2026-07-01", second_org, first_org),
+    ]:
+        for selected, count in [(organization, 1), (other, 0)]:
+            result = await business_client.get("/api/v1/workforce/people/roster-history",
+                params={"as_of": day, "organization_id": str(selected.id)}, headers=_auth(admin_token))
+            assert result.status_code == 200, result.text
+            assert result.json()["total"] == count
+            if count:
+                assert result.json()["items"][0]["organization_id"] == str(organization.id)
+
     later = await business_client.get(
         "/api/v1/workforce/people/roster-history?as_of=2026-08-01",
         headers=_auth(admin_token),

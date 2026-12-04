@@ -1,0 +1,8 @@
+/* Copyright (c) 2026 coreHR 项目贡献者；许可证：coreHR Sustainable Use License v1.0。 */
+.ats-stage-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px}
+.ats-stage-cards .ant-btn {height:auto;min-height:76px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding:10px 14px;background:white}
+.ats-stage-cards .ant-btn[aria-pressed="true"] {border-color:#215cd4;color:#215cd4;box-shadow:inset 0 0 0 1px #215cd4}
+.ats-stage-cards strong {font-size:24px;line-height:1.3}
+.ats-application-sheet {min-width:0;padding:16px;background:white;border:1px solid #dce4ed;border-radius:8px}
+.ats-application-sheet header {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.ats-application-sheet header h5.ant-typography {margin:0}

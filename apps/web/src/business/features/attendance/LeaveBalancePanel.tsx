@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -26,8 +28,6 @@ interface AdjustmentValues {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
-const currentYear = new Date().getFullYear()
 
 
 const transactionLabels: Record<string, string> = {
@@ -89,10 +89,10 @@ export function LeaveBalancePanel({ token, canAdmin }: LeaveBalancePanelProps) {
   function openAdjustment(): void {
     form.resetFields()
     form.setFieldsValue({
-      period_year: currentYear,
+      period_year: Number(businessDate().slice(0, 4)),
       transaction_type: "grant",
       amount: 1,
-      effective_date: today,
+      effective_date: businessDate(),
     })
     setAdjustmentOpen(true)
   }
@@ -142,7 +142,7 @@ export function LeaveBalancePanel({ token, canAdmin }: LeaveBalancePanelProps) {
         <Typography.Title level={4}>假期余额账户</Typography.Title>
         <Typography.Text type="secondary">账户按员工劳动关系、假期类型和自然年度分别保存。</Typography.Text>
       </div>
-      <Space size="middle" align="end">
+      <Space wrap size={8} align="end">
         <EffectiveDatePicker value={asOf} onChange={setAsOf} label="时点查询日期" />
         {canAdmin && <Button type="primary" onClick={openAdjustment}>调整额度</Button>}
       </Space>
@@ -180,7 +180,7 @@ export function LeaveBalancePanel({ token, canAdmin }: LeaveBalancePanelProps) {
           : []),
         { title: "版本", dataIndex: "version", width: 80, render: (value) => `v${value}` },
         { title: "状态", dataIndex: "status", width: 90, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{value === "active" ? "有效" : "已关闭"}</Tag> },
-        { title: "操作", width: 100, render: (_value, item) => <Button type="link" onClick={() => void openLedger(item)}>查看流水</Button> },
+        { title: "操作", width: 100, render: (_value, item) => <Button type="link" size="small" onClick={() => void openLedger(item)}>查看流水</Button> },
       ]}
     />
 

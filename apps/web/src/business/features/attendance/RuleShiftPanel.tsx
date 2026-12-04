@@ -1,6 +1,8 @@
+// UI-BUTTON-20261201: 统一按钮层级、紧凑表格操作与按钮组换行。
 // Copyright (c) 2026 coreHR 项目贡献者
 // 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
+import { businessDate } from "../../../shared/businessDate"
 import { Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -14,7 +16,6 @@ interface RuleShiftPanelProps {
 }
 
 
-const today = new Date().toISOString().slice(0, 10)
 
 
 export function RuleShiftPanel({ token, canAdmin }: RuleShiftPanelProps) {
@@ -110,7 +111,7 @@ export function RuleShiftPanel({ token, canAdmin }: RuleShiftPanelProps) {
     versionForm.setFieldsValue({
       name: item.name,
       timezone: item.timezone,
-      effective_from: today,
+      effective_from: businessDate(),
       late_grace_minutes: Number(item.rules.late_grace_minutes ?? 0),
       early_leave_grace_minutes: Number(item.rules.early_leave_grace_minutes ?? 0),
     })
@@ -162,7 +163,7 @@ export function RuleShiftPanel({ token, canAdmin }: RuleShiftPanelProps) {
   const ruleFields = <>
     <Form.Item label="规则名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
     <Form.Item label="时区" name="timezone" initialValue="Asia/Shanghai" rules={[{ required: true }]}><Select showSearch options={[{ label: "中国标准时间（Asia/Shanghai）", value: "Asia/Shanghai" }, { label: "UTC", value: "UTC" }]} /></Form.Item>
-    <Form.Item label="生效日期" name="effective_from" initialValue={today} rules={[{ required: true }]}><Input type="date" /></Form.Item>
+    <Form.Item label="生效日期" name="effective_from" initialValue={businessDate()} rules={[{ required: true }]}><Input type="date" /></Form.Item>
     <Form.Item label="生效截止日期" name="effective_to"><Input type="date" /></Form.Item>
     <Space size="large">
       <Form.Item label="迟到宽限（分钟）" name="late_grace_minutes" initialValue={0}><InputNumber min={0} precision={0} /></Form.Item>
@@ -183,10 +184,10 @@ export function RuleShiftPanel({ token, canAdmin }: RuleShiftPanelProps) {
       { title: "版本", dataIndex: "version", width: 80, render: (value) => `v${value}` },
       { title: "生效日期", dataIndex: "effective_from", width: 110 },
       { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : value === "draft" ? "gold" : "default"}>{value}</Tag> },
-      { title: "操作", width: 180, render: (_value, row) => canAdmin ? <Space>{row.status === "draft" && <><Button type="link" onClick={() => { setEditingRule(row); ruleForm.resetFields(); ruleForm.setFieldsValue({ ...row, ...row.rules }); setRuleOpen(true) }}>编辑</Button><Button type="link" loading={saving} onClick={() => void publish(row)}>发布</Button></>}<Button type="link" onClick={() => openVersion(row)}>新版本</Button></Space> : null },
+      { title: "操作", width: 180, render: (_value, row) => canAdmin ? <Space wrap size={8}>{row.status === "draft" && <><Button type="link" size="small" onClick={() => { setEditingRule(row); ruleForm.resetFields(); ruleForm.setFieldsValue({ ...row, ...row.rules }); setRuleOpen(true) }}>编辑</Button><Button type="link" size="small" loading={saving} onClick={() => void publish(row)}>发布</Button></>}<Button type="link" size="small" onClick={() => openVersion(row)}>新版本</Button></Space> : null },
     ]} />
 
-    <div className="panel-heading"><Typography.Title level={4}>班次</Typography.Title>{canAdmin && <Button onClick={() => { setEditingShift(null); shiftForm.resetFields(); setShiftOpen(true) }}>新建班次</Button>}</div>
+    <div className="panel-heading"><Typography.Title level={4}>班次</Typography.Title>{canAdmin && <Button type="primary" onClick={() => { setEditingShift(null); shiftForm.resetFields(); setShiftOpen(true) }}>新建班次</Button>}</div>
     <Table size="small" loading={loading} rowKey="id" dataSource={[...shifts]} columns={[
       { title: "代码", dataIndex: "code", width: 130 },
       { title: "名称", dataIndex: "name" },
@@ -195,7 +196,7 @@ export function RuleShiftPanel({ token, canAdmin }: RuleShiftPanelProps) {
       { title: "跨日", dataIndex: "crosses_midnight", width: 80, render: (value) => value ? "是" : "否" },
       { title: "规则", dataIndex: "rule_set_id", render: (value) => { const item = ruleSets.find((rule) => rule.id === value); return item ? `${item.name} v${item.version}` : value } },
       { title: "状态", dataIndex: "status", width: 100, render: (value) => <Tag color={value === "active" ? "success" : "default"}>{value}</Tag> },
-      { title: "操作", width: 150, render: (_value, row) => canAdmin ? <Space><Button type="link" onClick={() => { setEditingShift(row); shiftForm.setFieldsValue(row); setShiftOpen(true) }}>编辑</Button>{row.status === "active" && <Button type="link" danger loading={saving} onClick={() => void deactivateShift(row)}>停用</Button>}</Space> : null },
+      { title: "操作", width: 150, render: (_value, row) => canAdmin ? <Space wrap size={8}><Button type="link" size="small" onClick={() => { setEditingShift(row); shiftForm.setFieldsValue(row); setShiftOpen(true) }}>编辑</Button>{row.status === "active" && <Button type="link" size="small" danger loading={saving} onClick={() => void deactivateShift(row)}>停用</Button>}</Space> : null },
     ]} />
 
     {/* EDIT-UNUSED-20261126: keep errors and pending input in the active editor. */}

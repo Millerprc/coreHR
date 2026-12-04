@@ -268,6 +268,9 @@ class ImportService:
         self,
         payload: ImportBatchValidate,
     ) -> tuple[ImportBatch, list[ImportBatchRow]]:
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+
+        await lock_legal_entities(self._session, exclusive=payload.entity_type == "legal_entity")
         # EDIT-UNUSED-20261126: validation creates string references before import
         # execution. Serialize those reads with direct dictionary edits as well.
         if payload.entity_type in {"dictionary", "dictionary_item"}:
@@ -475,6 +478,11 @@ class ImportService:
         *,
         reason: str,
     ) -> tuple[ImportBatch, list[ImportBatchRow]]:
+        from hris.modules.workforce.legal_entity_service import lock_legal_entities
+
+        # Acquire before locking the batch; the editor only reads import rows.
+        kind = await self._session.scalar(select(ImportBatch.entity_type).where(ImportBatch.id == batch_id))
+        await lock_legal_entities(self._session, exclusive=kind == "legal_entity")
         batch = await self._session.get(ImportBatch, batch_id, with_for_update=True)
         if batch is None:
             raise ApiError(
@@ -1241,6 +1249,10 @@ class ImportService:
         index_by_key: dict[str, int] = {}
         for index, model in parsed.items():
             if not isinstance(model, DictionaryItemImport):
+                continue
+            if model.dictionary_code == "CAMPUS_BATCH":
+                errors[index].append(self._error("ATS_BATCH_EDITOR_REQUIRED", "dictionary_code",
+                    "校招批次需维护有效期，请使用招聘基础资料中的校招批次页面"))
                 continue
             dictionary_key = f"dictionary:{model.dictionary_code}"
             if dictionary_key not in existing:
@@ -2622,6 +2634,9 @@ class ImportService:
             )
         elif batch.entity_type == "dictionary_item":
             payload = DictionaryItemImport.model_validate(row.payload)
+            # Revalidate even a legacy import batch previewed before campaign windows were required.
+            if payload.dictionary_code == "CAMPUS_BATCH":
+                raise ApiError(status_code=409, code="ATS_BATCH_EDITOR_REQUIRED", message="请在校招批次页面维护有效期")
             dictionary = await self._session.scalar(
                 select(DataDictionary).where(
                     DataDictionary.code == payload.dictionary_code,

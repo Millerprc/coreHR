@@ -7,8 +7,12 @@ from zipfile import BadZipFile, ZipFile
 
 
 from hris.core.errors import ApiError
+from hris.shared.excel_templates import add_dropdowns
 
 HEADERS = ("组织编号", "部门名称", "部门类型代码", "上级部门编号", "生效日期", "国家代码", "变更原因")
+# IMPORT-HEADERS-20261130: bilingual display only; keep internal keys and old templates compatible.
+HEADER_KEYS = ("code", "name", "organization_type_code", "parent_code", "effective_from", "country_code", "change_reason")
+BILINGUAL_HEADERS = tuple(f"{label}({key})" for label, key in zip(HEADERS, HEADER_KEYS))
 MAX_FILE = 4 * 1024 * 1024
 
 
@@ -16,18 +20,18 @@ def invalid(message: str) -> ApiError:
     return ApiError(status_code=422, code="ORGANIZATION_EXCEL_INVALID", message=message)
 
 
-def template_bytes() -> bytes:
+def template_bytes(types: dict[str, str] | None = None, parents: dict[str, str] | None = None) -> bytes:
     Workbook, _ = excel_library()
     book = Workbook()
     sheet = book.active
     sheet.title = "部门导入"
-    sheet.append(HEADERS)
+    sheet.append(BILINGUAL_HEADERS)
     sheet.freeze_panes = "A2"
     for row in range(2, 502):
         sheet.cell(row, 1).number_format = "@"
         sheet.cell(row, 4).number_format = "@"
-    for col in "ABCDEFG":
-        sheet.column_dimensions[col].width = 24
+    for col, header in zip("ABCDEFG", BILINGUAL_HEADERS):
+        sheet.column_dimensions[col].width = max(24, len(header) + 10)
     notes = book.create_sheet("填写说明")
     for line in ["仅新增部门，不覆盖已有编号；最多500行。",
                  "按表头填写，编号请用文本格式，保留前导零。生效日期：YYYY-MM-DD或Excel日期。",
@@ -37,6 +41,10 @@ def template_bytes() -> bytes:
                  "不导入法人公司、负责人、成本中心等关联信息；创建后到详情维护。",
                  "预校验不写数据，确认导入会重新校验；任一错误整批不写入。"]:
         notes.append([line])
+    # EXCEL-OPTIONS-20261201: allow newly imported parent codes outside the snapshot dropdown.
+    add_dropdowns(book, sheet, {3: list(types or {}), 4: list(parents or {})},
+                  allow_other_columns={4}, reference_labels={3: types or {}, 4: parents or {}})
+    notes.append(["下拉为下载时快照；编号对应名称见选项参考。上级部门也可手填本文件中新部门的编号。"])
     output = BytesIO()
     book.save(output)
     book.close()
@@ -72,7 +80,11 @@ def read_rows(content: bytes) -> list[tuple[int, dict[str, str]]]:
                 if number > 501 or len(cells) > 7:
                     raise invalid("最多500行、7列")
                 rows.append(cells)
-            if tuple(str(c.value or "").strip() for c in rows[0]) != HEADERS:
+            headers = tuple(str(c.value or "").strip() for c in rows[0]) if rows else ()
+            if len(headers) != len(HEADERS) or any(
+                value not in (label, key, bilingual)
+                for value, label, key, bilingual in zip(headers, HEADERS, HEADER_KEYS, BILINGUAL_HEADERS)
+            ):
                 raise invalid("表头与模板不一致")
             result = []
             for number, cells in enumerate(rows[1:], 2):

@@ -351,6 +351,7 @@ async def test_optional_related_records_are_modeled_and_masked(
             "institution_name": "Synthetic University",
             "education_level_code": "BACHELOR",
             "major_name": "Synthetic Engineering",
+            "education_description": "Synthetic study experience",
             "study_start_date": "2010-09-01",
             "study_end_date": "2014-06-30",
             "effective_from": "2026-08-12",
@@ -367,6 +368,7 @@ async def test_optional_related_records_are_modeled_and_masked(
         json={
             "employer_name": "Synthetic Former Employer",
             "job_title": "Synthetic Engineer",
+            "job_description": "Synthetic responsibilities",
             "work_start_date": "2014-07-01",
             "work_end_date": "2026-08-01",
             "effective_from": "2026-08-12",

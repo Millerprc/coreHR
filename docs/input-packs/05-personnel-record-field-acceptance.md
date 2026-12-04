@@ -1,6 +1,6 @@
 # 企业输入包05：人员档案字段验收
 
-> 状态：`ACCEPTED / READY_FOR_IMPLEMENTATION`
+> 状态：`ACCEPTED_INPUT`。本表记录已确认的企业字段口径；当前入口与已实现的人员资料见[员工档案](../requirements/WFC-workforce-core/WFC-people/WFC-PEOPLE-F001-person-profile.md)。
 > 确认日期：2026-08-12
 > 输入顺序：第2项；首个职务体系样本已确认
 > 数据安全：只确认字段定义和规则，不在本文或模板中填写真实姓名、工号、证件、电话、地址、银行或合同内容
@@ -85,7 +85,9 @@
 
 银行账户属于第四阶段发薪边界。第一阶段只保留未来实体位置，不接收真实银行数据。
 
-## 5. 与当前系统的匹配状态
+## 5. 2026-08-12 基线及后续覆盖
+
+下列清单是当时的工程快照，不是当前待办。后续已增加[员工初始化导入](../requirements/WFC-workforce-core/EMP-IMPORT-20261130-employee-initialization.md)及[人员经历、家庭成员和加密附件](../requirements/WFC-workforce-core/PEOPLE-RESUME-20261201-resume-tabs.md)。这两项不等于已完成旧 EHR 全量迁移。
 
 截至2026-08-12，当前代码已具备 Person、Employment、EmploymentAssignment、AgreementRelationship、六位工号、人员档案聚合页面、审计和劳动关系重叠校验，并已补齐：
 

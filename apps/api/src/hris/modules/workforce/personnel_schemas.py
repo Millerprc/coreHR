@@ -83,6 +83,14 @@ class PersonDocumentResponse(BaseModel):
 
 
 ContactType = Literal["personal_phone", "work_phone", "personal_email", "work_email"]
+PersonalContactKind = Literal["personal_phone", "personal_email"]
+
+
+class PersonalContactFieldWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str | None = Field(max_length=320)
+    expected_id: UUID | None
 
 
 class PersonContactCreate(EffectiveDatedInput):
@@ -148,19 +156,9 @@ class PersonAddressResponse(BaseModel):
     updated_at: datetime
 
 
-class EmergencyContactCreate(EffectiveDatedInput):
-    name: str = Field(min_length=1, max_length=200)
-    relationship_code: str = Field(min_length=1, max_length=50)
-    phone: str = Field(min_length=1, max_length=50)
-    change_reason: str = Field(min_length=1, max_length=500)
-
-
-class EmergencyContactUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    relationship_code: str | None = Field(default=None, min_length=1, max_length=50)
-    phone: str | None = Field(default=None, min_length=1, max_length=50)
-    effective_from: date | None = None
-    effective_to: date | None = None
+class EmergencyContactCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    family_member_id: UUID
     change_reason: str = Field(min_length=1, max_length=500)
 
 
@@ -171,7 +169,8 @@ class EmergencyContactResponse(BaseModel):
     person_id: UUID
     masked_name: str
     relationship_code: str
-    masked_phone: str
+    masked_phone: str | None
+    record_type: Literal["family_member"] = "family_member"
     effective_from: date
     effective_to: date | None
     created_at: datetime
@@ -179,9 +178,11 @@ class EmergencyContactResponse(BaseModel):
 
 
 class EducationRecordCreate(EffectiveDatedInput):
+    model_config = ConfigDict(str_strip_whitespace=True)
     institution_name: str = Field(min_length=1, max_length=300)
     education_level_code: str = Field(min_length=1, max_length=50)
-    major_name: str | None = Field(default=None, max_length=200)
+    major_name: str = Field(min_length=1, max_length=200)
+    education_description: str = Field(min_length=1, max_length=3000)
     study_start_date: date
     study_end_date: date | None = None
     change_reason: str = Field(min_length=1, max_length=500)
@@ -194,9 +195,11 @@ class EducationRecordCreate(EffectiveDatedInput):
 
 
 class EducationRecordUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    education_description: str | None = Field(default=None, min_length=1, max_length=3000)
     institution_name: str | None = Field(default=None, min_length=1, max_length=300)
     education_level_code: str | None = Field(default=None, min_length=1, max_length=50)
-    major_name: str | None = Field(default=None, max_length=200)
+    major_name: str | None = Field(default=None, min_length=1, max_length=200)
     study_start_date: date | None = None
     study_end_date: date | None = None
     effective_from: date | None = None
@@ -205,6 +208,7 @@ class EducationRecordUpdate(BaseModel):
 
 
 class EducationRecordResponse(BaseModel):
+    masked_education_description: str | None
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -221,8 +225,10 @@ class EducationRecordResponse(BaseModel):
 
 
 class WorkExperienceCreate(EffectiveDatedInput):
+    model_config = ConfigDict(str_strip_whitespace=True)
     employer_name: str = Field(min_length=1, max_length=300)
-    job_title: str | None = Field(default=None, max_length=200)
+    job_title: str = Field(min_length=1, max_length=200)
+    job_description: str = Field(min_length=1, max_length=3000)
     work_start_date: date
     work_end_date: date | None = None
     change_reason: str = Field(min_length=1, max_length=500)
@@ -235,8 +241,10 @@ class WorkExperienceCreate(EffectiveDatedInput):
 
 
 class WorkExperienceUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    job_description: str | None = Field(default=None, min_length=1, max_length=3000)
     employer_name: str | None = Field(default=None, min_length=1, max_length=300)
-    job_title: str | None = Field(default=None, max_length=200)
+    job_title: str | None = Field(default=None, min_length=1, max_length=200)
     work_start_date: date | None = None
     work_end_date: date | None = None
     effective_from: date | None = None
@@ -245,6 +253,7 @@ class WorkExperienceUpdate(BaseModel):
 
 
 class WorkExperienceResponse(BaseModel):
+    masked_job_description: str | None
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -259,13 +268,70 @@ class WorkExperienceResponse(BaseModel):
     updated_at: datetime
 
 
+class ProjectExperienceCreate(EffectiveDatedInput):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    project_name: str = Field(min_length=1, max_length=300)
+    project_responsibilities: str = Field(min_length=1, max_length=3000)
+    project_start_date: date
+    project_end_date: date | None = None
+    change_reason: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_period(self):
+        if self.project_end_date is not None and self.project_end_date < self.project_start_date:
+            raise ValueError("项目结束日期不能早于开始日期")
+        return self
+
+
+class ProjectExperienceUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    project_name: str | None = Field(default=None, min_length=1, max_length=300)
+    project_responsibilities: str | None = Field(default=None, min_length=1, max_length=3000)
+    project_start_date: date | None = None
+    project_end_date: date | None = None
+    effective_from: date | None = None
+    effective_to: date | None = None
+    change_reason: str = Field(min_length=1, max_length=500)
+
+
+class ProjectExperienceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    person_id: UUID
+    masked_project_name: str
+    masked_project_responsibilities: str
+    project_start_date: date
+    project_end_date: date | None
+    effective_from: date
+    effective_to: date | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class FamilyMemberCreate(EffectiveDatedInput):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    phone: str | None = Field(default=None, min_length=1, max_length=50)
+    occupation: str | None = Field(default=None, min_length=1, max_length=200)
+    notes: str | None = Field(default=None, min_length=1, max_length=3000)
+    is_emergency_contact: bool = False
     name: str = Field(min_length=1, max_length=200)
     relationship_code: str = Field(min_length=1, max_length=50)
     change_reason: str = Field(min_length=1, max_length=500)
 
 
 class FamilyMemberUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    phone: str | None = Field(default=None, min_length=1, max_length=50)
+    occupation: str | None = Field(default=None, min_length=1, max_length=200)
+    notes: str | None = Field(default=None, min_length=1, max_length=3000)
+    is_emergency_contact: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_emergency_flag(self):
+        if "is_emergency_contact" in self.model_fields_set and self.is_emergency_contact is None:
+            raise ValueError("是否紧急联系人不能为空")
+        return self
+
     name: str | None = Field(default=None, min_length=1, max_length=200)
     relationship_code: str | None = Field(default=None, min_length=1, max_length=50)
     effective_from: date | None = None
@@ -274,6 +340,10 @@ class FamilyMemberUpdate(BaseModel):
 
 
 class FamilyMemberResponse(BaseModel):
+    masked_phone: str | None
+    masked_occupation: str | None
+    masked_notes: str | None
+    is_emergency_contact: bool
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -287,10 +357,10 @@ class FamilyMemberResponse(BaseModel):
 
 
 SensitiveRecordType = Literal[
+    "project_experience",
     "document",
     "contact",
     "address",
-    "emergency_contact",
     "education",
     "work_experience",
     "family_member",

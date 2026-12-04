@@ -1,0 +1,19 @@
+/* REPORTING-GRAPH-A-20261201: Scoped read-only canvas, independent of other organization trees. */
+.reporting-graph { border: 1px solid #e5eaf1; border-radius: 10px; background: #fff; font-size: 14px; overflow: hidden; }
+.reporting-graph-toolbar { display: flex; justify-content: space-between; gap: 12px; padding: 16px; flex-wrap: wrap; }
+.reporting-graph-legend { display: flex; flex-wrap: wrap; gap: 20px; padding: 0 16px 14px; color: #65748b; }
+.reporting-graph-legend .direct-key::before, .reporting-graph-legend .dotted-key::before { content: ''; display: inline-block; width: 26px; border-top: 2px solid #8a9db8; vertical-align: middle; margin-right: 8px; }
+.reporting-graph-legend .dotted-key::before { border-top: 2px dashed #9270c4; }
+.reporting-graph-viewport { height: 580px; max-height: 70vh; min-height: 300px; overflow: auto; background-color: #f7f9fc; background-image: radial-gradient(#dbe3ee 1px, transparent 1px); background-size: 20px 20px; border-top: 1px solid #e5eaf1; }
+.reporting-graph-stage { position: absolute; transform-origin: top left; }
+/* REPORTING-GRAPH-A-20261201: 小图在画布内居中，大图仍可滚动。 */
+.reporting-graph-viewport > div { margin-inline: auto; }
+.reporting-graph-lines { position: absolute; inset: 0; pointer-events: none; }
+.reporting-person-card { position: absolute; display: flex; align-items: center; gap: 12px; width: 210px; height: 94px; padding: 12px 16px; text-align: left; background: #fff; border: 1px solid #d7e1ee; border-top: 3px solid #8ba6cb; border-radius: 8px; box-shadow: 0 3px 10px #2338530a; cursor: pointer; color: #24344b; font: inherit; }
+.reporting-person-card:hover { border-color: #7aa7ee; box-shadow: 0 4px 12px #3368b518; }
+.reporting-person-card.is-selected { background: #eef5ff; border-color: #4a83df; }
+.reporting-person-card:focus-visible { outline: 3px solid #508bed; outline-offset: 3px; }
+.reporting-card-copy { display: flex; flex-direction: column; min-width: 0; gap: 3px; flex: 1; }
+.reporting-card-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reporting-card-copy strong { font-size: 15px; font-weight: 600; }
+.reporting-card-number { color: #8792a5; font-size: 12px; }

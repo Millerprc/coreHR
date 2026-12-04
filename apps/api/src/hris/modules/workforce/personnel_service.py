@@ -1,14 +1,16 @@
 # Copyright (c) 2026 coreHR 项目贡献者
 # 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hris.core.config import get_settings
+from hris.core.business_calendar import business_date
 from hris.core.errors import ApiError
 from hris.core.personnel_security import (
     ProtectedValue,
@@ -24,33 +26,37 @@ from hris.core.personnel_security import (
     normalize_text,
     protector_from_settings,
 )
+from hris.modules.platform.models import UserAccount, UserSession
 from hris.modules.workforce.models import (
     AuditLog,
     EducationRecord,
-    EmergencyContact,
     FamilyMember,
     Person,
     PersonAddress,
     PersonContact,
     PersonDocument,
     WorkExperience,
+    ProjectExperience,
 )
 from hris.modules.workforce.personnel_schemas import (
     EducationRecordCreate,
     EducationRecordUpdate,
     EmergencyContactCreate,
-    EmergencyContactUpdate,
     FamilyMemberCreate,
     FamilyMemberUpdate,
     PersonAddressCreate,
     PersonAddressUpdate,
     PersonContactCreate,
     PersonContactUpdate,
+    PersonalContactFieldWrite,
+    PersonalContactKind,
     PersonDocumentCreate,
     PersonDocumentUpdate,
     SensitiveRecordExpire,
     WorkExperienceCreate,
     WorkExperienceUpdate,
+    ProjectExperienceCreate,
+    ProjectExperienceUpdate,
 )
 
 
@@ -82,18 +88,28 @@ class PersonnelService:
             "document": PersonDocument,
             "contact": PersonContact,
             "address": PersonAddress,
-            "emergency_contact": EmergencyContact,
             "education": EducationRecord,
             "work_experience": WorkExperience,
+            "project_experience": ProjectExperience,
             "family_member": FamilyMember,
         }.get(record_type)
         if model is None:
             raise ApiError(status_code=422, code="SENSITIVE_RECORD_TYPE_UNSUPPORTED", message="不支持该档案类型")
         return model
 
-    async def _record(self, person_id: UUID, record_type: str, record_id: UUID) -> Any:
-        await self._person(person_id)
-        record = await self._session.get(self._record_model(record_type), record_id, with_for_update=True)
+    async def _lock_contact_owner(self, person_id: UUID) -> None:
+        # 先锁人员再锁联系方式。固定字段与旧的新增、更正、失效入口都须遵守同一顺序。
+        if await self._session.scalar(select(Person.id).where(Person.id == person_id).with_for_update()) is None:
+            raise ApiError(status_code=404, code="PERSON_NOT_FOUND", message="人员不存在")
+
+    async def _record(self, person_id: UUID, record_type: str, record_id: UUID, *, for_edit: bool = False) -> Any:
+        editing_contact = for_edit and record_type == "contact"
+        if editing_contact:
+            await self._lock_contact_owner(person_id)
+        else:
+            await self._person(person_id)
+        record = await self._session.get(self._record_model(record_type), record_id, with_for_update=True,
+                                         populate_existing=editing_contact)
         if record is None or record.person_id != person_id:
             raise ApiError(status_code=404, code="SENSITIVE_RECORD_NOT_FOUND", message="敏感记录不存在")
         return record
@@ -266,7 +282,7 @@ class PersonnelService:
     async def create_contact(
         self, person_id: UUID, payload: PersonContactCreate
     ) -> PersonContact:
-        await self._person(person_id)
+        await self._lock_contact_owner(person_id)
         if payload.is_primary:
             await self._ensure_primary_available(
                 PersonContact,
@@ -306,6 +322,69 @@ class PersonnelService:
             masked_values={"contact_value": record.masked_contact_value},
         )
         return record
+
+    async def set_personal_contact_field(
+        self, person_id: UUID, kind: PersonalContactKind, payload: PersonalContactFieldWrite,
+    ) -> None:
+        # 固定字段从今天起更正；同一人员的写入串行，即使首次填写时没有联系方式行可锁。
+        await self._lock_contact_owner(person_id)
+        day = business_date()
+        scope = (PersonContact.person_id == person_id, PersonContact.contact_type == kind)
+        active = (await self._session.scalars(select(PersonContact).where(
+            *scope, PersonContact.effective_from <= day,
+            or_(PersonContact.effective_to.is_(None), PersonContact.effective_to >= day),
+        ).with_for_update().execution_options(populate_existing=True))).all()
+        choices = [row for row in active if row.is_primary] or active
+        if len(choices) > 1 or (payload.value is None and len(active) > 1):
+            raise ApiError(status_code=409, code="PERSONAL_CONTACT_AMBIGUOUS",
+                           message="有多条当前有效联系方式，请先整理同类型记录")
+        current = choices[0] if choices else None
+        if (current.id if current else None) != payload.expected_id:
+            raise ApiError(status_code=409, code="PERSONAL_CONTACT_STALE", message="联系方式已更新，请刷新后重试")
+        end = current.effective_to if current else None
+        value = payload.value.strip() if payload.value is not None else None
+        if value is not None:
+            normalizer = normalize_email if kind == "personal_email" else normalize_phone
+            if kind == "personal_phone":
+                if not re.fullmatch(r"\+?[0-9 ()-]+", value) or not 7 <= len(normalize_phone(value).lstrip("+")) <= 15:
+                    raise ApiError(status_code=422, code="PERSONAL_PHONE_INVALID", message="手机号须包含7至15位数字")
+                value = normalize_phone(value)
+            elif not re.fullmatch(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+", value):
+                raise ApiError(status_code=422, code="PERSONAL_EMAIL_INVALID", message="请输入有效的个人邮箱")
+            digest = self._protector().digest(value, field_code=kind, normalizer=normalizer)
+            if current and current.contact_value_digest == digest:
+                return
+            if any(row.contact_value_digest == digest for row in active):
+                raise ApiError(status_code=409, code="PERSONAL_CONTACT_DUPLICATE", message="该值已是当前的备选联系方式")
+            # 不让现在的填写覆盖以后排定的记录（包括旧系统导入的非主记录）。
+            next_start = await self._session.scalar(select(PersonContact.effective_from).where(
+                *scope, PersonContact.effective_from > day).order_by(PersonContact.effective_from).limit(1))
+            if next_start and (end is None or end >= next_start):
+                end = next_start - timedelta(days=1)
+        elif not current:
+            return
+
+        if current:
+            # 结束日当天仍有效：以昨天结束历史段。同日更正没有历史日期可保留，操作仍入审计。
+            self._audit(action="expire", object_type="person_contact", object_id=current.id, person_id=person_id,
+                        reason="更正个人联系方式", fields=["effective_to"],
+                        masked_values={"contact_value": current.masked_contact_value})
+            if current.effective_from == day:
+                await self._session.delete(current)
+            else:
+                current.effective_to = day - timedelta(days=1)
+            await self._session.flush()
+        if value is not None:
+            await self.create_contact(person_id, PersonContactCreate(
+                contact_type=kind, contact_value=value, effective_from=day, effective_to=end,
+                is_primary=True, change_reason="填写或更正个人联系方式"))
+        if kind == "personal_phone" and current:
+            # 更正档案不换绑登录账号；同时撤销该人员的演示会话，避免旧令牌在号码恢复后复活。
+            demo_users = select(UserAccount.id).where(UserAccount.person_id == person_id,
+                                                      UserAccount.demo_phone_digest.is_not(None))
+            await self._session.execute(update(UserSession).where(
+                UserSession.user_id.in_(demo_users), UserSession.revoked_at.is_(None)
+            ).values(revoked_at=datetime.now(UTC)))
 
     async def list_contacts(self, person_id: UUID) -> list[PersonContact]:
         await self._person(person_id)
@@ -365,55 +444,28 @@ class PersonnelService:
 
     async def create_emergency_contact(
         self, person_id: UUID, payload: EmergencyContactCreate
-    ) -> EmergencyContact:
-        await self._person(person_id)
-        record_id = uuid4()
-        protector = self._protector()
-        protected_name = protector.protect(
-            payload.name,
-            field_code="emergency_contact_name",
-            record_id=record_id,
-            normalizer=normalize_text,
-            masker=mask_text,
-        )
-        protected_phone = protector.protect(
-            payload.phone,
-            field_code="emergency_contact_phone",
-            record_id=record_id,
-            normalizer=normalize_phone,
-            masker=mask_phone,
-        )
-        record = EmergencyContact(
-            id=record_id,
-            person_id=person_id,
-            **payload.model_dump(exclude={"name", "phone", "change_reason"}),
-            **self._protected_columns(protected_name, "name"),
-            **self._protected_columns(protected_phone, "phone"),
-            masked_name=protected_name.masked_value,
-            masked_phone=protected_phone.masked_value,
-            phone_digest=protected_phone.search_digest,
-        )
-        self._session.add(record)
-        await self._session.flush()
-        self._audit(
-            action="create",
-            object_type="emergency_contact",
-            object_id=record.id,
-            person_id=person_id,
-            reason=payload.change_reason,
-            fields=["name", "phone"],
-            masked_values={"name": record.masked_name, "phone": record.masked_phone},
-        )
-        return record
+    ) -> FamilyMember:
+        # 紧急联系人只标记本人的家庭成员，不复制、不通过姓名自动认领旧独立档案。
+        record = await self._record(person_id, "family_member", payload.family_member_id)
+        day = business_date()
+        if record.effective_from > day or (record.effective_to is not None and record.effective_to < day):
+            raise ApiError(status_code=422, code="FAMILY_MEMBER_NOT_EFFECTIVE", message="请选择当前有效的家庭成员")
+        if record.is_emergency_contact:
+            return record
+        return await self.update_record(person_id=person_id, record_type="family_member", record_id=record.id,
+            payload=FamilyMemberUpdate(is_emergency_contact=True, change_reason=payload.change_reason))
 
-    async def list_emergency_contacts(self, person_id: UUID) -> list[EmergencyContact]:
+    async def list_emergency_contacts(self, person_id: UUID) -> list[FamilyMember]:
         await self._person(person_id)
+        day = business_date()
         return list(
             (
                 await self._session.scalars(
-                    select(EmergencyContact)
-                    .where(EmergencyContact.person_id == person_id)
-                    .order_by(EmergencyContact.effective_from.desc())
+                    select(FamilyMember)
+                    .where(FamilyMember.person_id == person_id, FamilyMember.is_emergency_contact.is_(True),
+                           FamilyMember.effective_from <= day, or_(FamilyMember.effective_to.is_(None),
+                                                                  FamilyMember.effective_to >= day))
+                    .order_by(FamilyMember.effective_from.desc(), FamilyMember.id)
                 )
             ).all()
         )
@@ -445,16 +497,17 @@ class PersonnelService:
         record = EducationRecord(
             id=record_id,
             person_id=person_id,
-            **payload.model_dump(exclude={"institution_name", "major_name", "change_reason"}),
+            **payload.model_dump(exclude={"institution_name", "major_name", "education_description", "change_reason"}),
             **self._protected_columns(institution, "institution_name"),
             **(self._protected_columns(major, "major_name") if major else {}),
             masked_institution_name=institution.masked_value,
             masked_major_name=major.masked_value if major else None,
         )
+        self._set_resume_field(record, "education_description", payload.education_description)
         self._session.add(record)
         await self._session.flush()
-        fields = ["institution_name"] + (["major_name"] if major else [])
-        masked_values = {"institution_name": record.masked_institution_name}
+        fields = ["institution_name", "education_description"] + (["major_name"] if major else [])
+        masked_values = {"institution_name": record.masked_institution_name, "education_description": "***"}
         if record.masked_major_name:
             masked_values["major_name"] = record.masked_major_name
         self._audit(
@@ -507,16 +560,17 @@ class PersonnelService:
         record = WorkExperience(
             id=record_id,
             person_id=person_id,
-            **payload.model_dump(exclude={"employer_name", "job_title", "change_reason"}),
+            **payload.model_dump(exclude={"employer_name", "job_title", "job_description", "change_reason"}),
             **self._protected_columns(employer, "employer_name"),
             **(self._protected_columns(job_title, "job_title") if job_title else {}),
             masked_employer_name=employer.masked_value,
             masked_job_title=job_title.masked_value if job_title else None,
         )
+        self._set_resume_field(record, "job_description", payload.job_description)
         self._session.add(record)
         await self._session.flush()
-        fields = ["employer_name"] + (["job_title"] if job_title else [])
-        masked_values = {"employer_name": record.masked_employer_name}
+        fields = ["employer_name", "job_description"] + (["job_title"] if job_title else [])
+        masked_values = {"employer_name": record.masked_employer_name, "job_description": "***"}
         if record.masked_job_title:
             masked_values["job_title"] = record.masked_job_title
         self._audit(
@@ -529,6 +583,33 @@ class PersonnelService:
             masked_values=masked_values,
         )
         return record
+
+    def _set_resume_field(self, record: Any, field: str, value: str) -> None:
+        # PEOPLE-RESUME-20261201: descriptions stay encrypted; masks reveal no prose.
+        if not value or not value.strip() or len(value) > 3000:
+            raise ApiError(status_code=422, code="RESUME_FIELD_INVALID", message="履历内容不能为空且不能超过3000字")
+        protected = self._protector().protect(value, field_code=field, record_id=record.id,
+            normalizer=normalize_text, masker=lambda _value: "***")
+        for key, data in self._protected_columns(protected, field).items():
+            setattr(record, key, data)
+        setattr(record, f"masked_{field}", protected.masked_value)
+
+    async def create_project_experience(self, person_id: UUID, payload: ProjectExperienceCreate) -> ProjectExperience:
+        await self._person(person_id)
+        record = ProjectExperience(id=uuid4(), person_id=person_id,
+            **payload.model_dump(exclude={"project_name", "project_responsibilities", "change_reason"}))
+        self._set_resume_field(record, "project_name", payload.project_name)
+        self._set_resume_field(record, "project_responsibilities", payload.project_responsibilities)
+        self._session.add(record)
+        await self._session.flush()
+        self._audit(action="create", object_type="project_experience", object_id=record.id,
+            person_id=person_id, reason=payload.change_reason, fields=["project_name", "project_responsibilities"])
+        return record
+
+    async def list_project_experiences(self, person_id: UUID) -> list[ProjectExperience]:
+        await self._person(person_id)
+        return list((await self._session.scalars(select(ProjectExperience).where(
+            ProjectExperience.person_id == person_id).order_by(ProjectExperience.project_start_date.desc()))).all())
 
     async def list_work_experiences(self, person_id: UUID) -> list[WorkExperience]:
         await self._person(person_id)
@@ -557,10 +638,19 @@ class PersonnelService:
         record = FamilyMember(
             id=record_id,
             person_id=person_id,
-            **payload.model_dump(exclude={"name", "change_reason"}),
+            **payload.model_dump(exclude={"name", "phone", "occupation", "notes", "change_reason"}),
             **self._protected_columns(name, "name"),
             masked_name=name.masked_value,
         )
+        # PEOPLE-FAMILY-20261201: optional fields use the existing protected-field path.
+        values = payload.model_dump(include={"phone", "occupation", "notes"})
+        masked_values = {"name": record.masked_name}
+        for field in ("phone", "occupation", "notes"):
+            masked = self._protect_changed(record=record, changes=values, field=field,
+                security_field_code=f"family_member_{field}", normalizer=normalize_text,
+                masker=lambda _value: "***", allow_clear=True)
+            if masked is not None:
+                masked_values[field] = masked
         self._session.add(record)
         await self._session.flush()
         self._audit(
@@ -569,8 +659,8 @@ class PersonnelService:
             object_id=record.id,
             person_id=person_id,
             reason=payload.change_reason,
-            fields=["name"],
-            masked_values={"name": record.masked_name},
+            fields=["name", "phone", "occupation", "notes", "is_emergency_contact"],
+            masked_values=masked_values,
         )
         return record
 
@@ -596,31 +686,44 @@ class PersonnelService:
             PersonDocumentUpdate
             | PersonContactUpdate
             | PersonAddressUpdate
-            | EmergencyContactUpdate
             | EducationRecordUpdate
             | WorkExperienceUpdate
+            | ProjectExperienceUpdate
             | FamilyMemberUpdate
         ),
     ) -> Any:
-        record = await self._record(person_id, record_type, record_id)
+        record = await self._record(person_id, record_type, record_id, for_edit=True)
         changes = payload.model_dump(exclude={"change_reason"}, exclude_unset=True)
         if not changes:
             raise ApiError(status_code=422, code="SENSITIVE_RECORD_CHANGE_EMPTY", message="没有可保存的档案变更")
         self._ensure_period(record, changes)
+        # PEOPLE-RESUME-20261201: validate the merged period before mutating ORM state.
+        period_prefix = {"education": "study", "work_experience": "work", "project_experience": "project"}.get(record_type)
+        if period_prefix:
+            start = changes.get(f"{period_prefix}_start_date", getattr(record, f"{period_prefix}_start_date"))
+            end = changes.get(f"{period_prefix}_end_date", getattr(record, f"{period_prefix}_end_date"))
+            if start is None or (end is not None and end < start):
+                raise ApiError(status_code=422, code="RESUME_PERIOD_INVALID", message="开始日期不能为空，结束日期不能早于开始日期")
         field_codes = sorted(changes)
         masked_values: dict[str, str] = {}
         required_fields = {
             "document": {"document_type_code", "issuing_country_code", "is_primary", "verification_status", "effective_from"},
             "contact": {"contact_type", "is_primary", "effective_from"},
             "address": {"address_type", "country_code", "effective_from"},
-            "emergency_contact": {"relationship_code", "effective_from"},
             "education": {"education_level_code", "study_start_date", "effective_from"},
             "work_experience": {"work_start_date", "effective_from"},
-            "family_member": {"relationship_code", "effective_from"},
+            "project_experience": {"project_start_date", "effective_from"},
+            "family_member": {"relationship_code", "effective_from", "is_emergency_contact"},
         }[record_type]
         if any(changes.get(field) is None for field in required_fields if field in changes):
             raise ApiError(status_code=422, code="SENSITIVE_RECORD_FIELD_REQUIRED", message="档案必填字段不能为空")
 
+        # PEOPLE-RESUME-20261201: omitted fields leave legacy NULL values intact.
+        for field in {"education": ("education_description",), "work_experience": ("job_description",),
+            "project_experience": ("project_name", "project_responsibilities")}.get(record_type, ()):
+            if field in changes:
+                self._set_resume_field(record, field, changes.pop(field))
+                masked_values[field] = "***"
         if record_type == "document":
             candidate_primary = changes.get("is_primary", record.is_primary)
             if candidate_primary:
@@ -706,22 +809,6 @@ class PersonnelService:
             )
             if masked is not None:
                 masked_values["address_detail"] = masked
-        elif record_type == "emergency_contact":
-            for field, code, normalizer, masker, include_digest in (
-                ("name", "emergency_contact_name", normalize_text, mask_text, False),
-                ("phone", "emergency_contact_phone", normalize_phone, mask_phone, True),
-            ):
-                masked = self._protect_changed(
-                    record=record,
-                    changes=changes,
-                    field=field,
-                    security_field_code=code,
-                    normalizer=normalizer,
-                    masker=masker,
-                    include_digest=include_digest,
-                )
-                if masked is not None:
-                    masked_values[field] = masked
         elif record_type == "education":
             for field, code in (
                 ("institution_name", "education_institution_name"),
@@ -734,7 +821,7 @@ class PersonnelService:
                     security_field_code=code,
                     normalizer=normalize_text,
                     masker=mask_text,
-                    allow_clear=field == "major_name",
+                    allow_clear=False,
                 )
                 if masked is not None:
                     masked_values[field] = masked
@@ -750,11 +837,17 @@ class PersonnelService:
                     security_field_code=code,
                     normalizer=normalize_text,
                     masker=mask_text,
-                    allow_clear=field == "job_title",
+                    allow_clear=False,
                 )
                 if masked is not None:
                     masked_values[field] = masked
         elif record_type == "family_member":
+            for field in ("phone", "occupation", "notes"):
+                masked_optional = self._protect_changed(record=record, changes=changes, field=field,
+                    security_field_code=f"family_member_{field}", normalizer=normalize_text,
+                    masker=lambda _value: "***", allow_clear=True)
+                if masked_optional is not None:
+                    masked_values[field] = masked_optional
             masked = self._protect_changed(
                 record=record,
                 changes=changes,
@@ -774,6 +867,9 @@ class PersonnelService:
         if isinstance(record, WorkExperience):
             if record.work_end_date is not None and record.work_end_date < record.work_start_date:
                 raise ApiError(status_code=422, code="WORK_PERIOD_INVALID", message="结束日期不能早于开始日期")
+        if isinstance(record, ProjectExperience):
+            if record.project_end_date is not None and record.project_end_date < record.project_start_date:
+                raise ApiError(status_code=422, code="PROJECT_PERIOD_INVALID", message="项目结束日期不能早于开始日期")
         if isinstance(record, PersonDocument):
             if (
                 record.issue_date is not None
@@ -802,7 +898,7 @@ class PersonnelService:
         record_id: UUID,
         payload: SensitiveRecordExpire,
     ) -> Any:
-        record = await self._record(person_id, record_type, record_id)
+        record = await self._record(person_id, record_type, record_id, for_edit=True)
         if payload.effective_to < record.effective_from:
             raise ApiError(status_code=422, code="EFFECTIVE_PERIOD_INVALID", message="失效日期不能早于生效日期")
         if record.effective_to is not None and record.effective_to <= payload.effective_to:
@@ -843,13 +939,6 @@ class PersonnelService:
                 PersonAddress,
                 {"address_detail": ("address_detail", "address_detail")},
             ),
-            "emergency_contact": (
-                EmergencyContact,
-                {
-                    "name": ("name", "emergency_contact_name"),
-                    "phone": ("phone", "emergency_contact_phone"),
-                },
-            ),
             "education": (
                 EducationRecord,
                 {
@@ -858,6 +947,7 @@ class PersonnelService:
                         "education_institution_name",
                     ),
                     "major_name": ("major_name", "education_major_name"),
+                    "education_description": ("education_description", "education_description"),
                 },
             ),
             "work_experience": (
@@ -865,11 +955,17 @@ class PersonnelService:
                 {
                     "employer_name": ("employer_name", "work_employer_name"),
                     "job_title": ("job_title", "work_job_title"),
+                    "job_description": ("job_description", "job_description"),
                 },
             ),
+            "project_experience": (ProjectExperience, {"project_name": ("project_name", "project_name"),
+                "project_responsibilities": ("project_responsibilities", "project_responsibilities")}),
             "family_member": (
                 FamilyMember,
-                {"name": ("name", "family_member_name")},
+                {"name": ("name", "family_member_name"),
+                 "phone": ("phone", "family_member_phone"),
+                 "occupation": ("occupation", "family_member_occupation"),
+                 "notes": ("notes", "family_member_notes")},
             ),
         }
         model_config = model_fields.get(record_type)
