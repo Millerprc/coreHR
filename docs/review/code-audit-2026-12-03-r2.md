@@ -140,11 +140,16 @@
 
 - **失败**：`apps/web/src/business/features/workforce/PersonAvatar.test.tsx`，断言点 `:25` / `:39` / `:56` / `:80`，均为 `Unable to find an element with the alt text: 甲头像 / 乙头像`
 - **性质**：**今天新增的未跟踪文件对**（`git status` 显示 `?? PersonAvatar.tsx` 与 `?? PersonAvatar.test.tsx`；第一轮报告时不存在，第一轮前端失败是另外 2 例且已修）
-- **确定性**：两次独立全量跑结果完全一致；单文件重跑同样 4 failed / 3 passed
+- **确定性**：两次独立全量跑结果完全一致；单文件重跑同样 4 failed / 3 passed（复测仍成立，见下方「根因已钉死」）
 - **实测到的组件状态**（失败时的 DOM）：`title="头像加载失败，显示默认头像"`，`<span class="ant-avatar-string">甲</span>`，**没有任何 `<img>`**
   - 对照 `PersonAvatar.tsx:40` 的三元表达式 → 组件的 `error` 为 **true** 且 `src` 为 **undefined**，即 `PersonAvatar.tsx:37` 的 `.catch(() => { if (current) setError(true) })` 被触发，图片链路整条抛错。
 - **已核实的相关性**：4 个失败用例的共同点是 fetch mock 返回 `png()`（`PersonAvatar.test.tsx:8`，用 `new Blob(...)` 构造 `Response`）；3 个通过用例分别是「返回 204/空 body」与「只渲染 `PersonAvatarUpload`、不渲染 `PersonAvatar`」。
-- **未钉死的部分（如实说明）**：我没能确定具体是哪一行抛错（候选是 `:31` 的 Content-Type 校验或 `:32` 的 `response.blob()`）。我写了一个只读探针想在 node:22 + jsdom 下复现「jsdom Blob 塞进 Response」，探针在只读 `node_modules` 挂载下挂起未完成，已取消。**因此不要把「测试夹具 bug」当成已证结论**——组件本身是否有问题仍需实机确认。
+- **根因已钉死（2026-12-04 修复轮补记）：组件没有问题，是测试 mock 的问题。**
+  - 在 `node:22` 容器（与 CI 同版本）跑探针实测：`new Response(new Blob(["synthetic"], {type:"image/png"}), {...})` **直接抛 `TypeError: object.stream is not a function`**。
+  - 原因：jsdom 环境里的 `Blob` 是 jsdom 自己的实现，没有 undici 需要的 `.stream()`，undici 的 `Response` 构造器拒绝它 → mock 的 fetch 变成 reject → 组件走 `.catch()` 分支 → 头像永远出不来。
+  - **为什么「本地过、CI 挂」**：宿主 node v26 的 `globalThis.Blob` 是 Node 原生实现，vitest 的 jsdom 环境没有覆盖它，`new Response(blob)` 正常；CI 与本审计的门禁都是 node v22.23.5，用的是 jsdom 的 Blob → 必红。**这是环境漂移导致的确定性红，不是偶发红。**
+  - **修法**：`png()` 改用字节数组构造响应体（`new Response(new Uint8Array([137,80,78,71]), {headers:{"Content-Type":"image/png"}})`），两个 node 版本行为一致。
+  - **验证**：node:22 容器内 `PersonAvatar.test.tsx` → `7 passed`（修前 4 failed / 3 passed，40.6s → 0.69s）；宿主 node 26 同文件 → `7 passed`。
 - **每例耗时约 10s**：`src/test/setup.ts:12` 把 `asyncUtilTimeout` 放宽到 10 秒，4 例各白等 10 秒，全量多耗约 40 秒。
 
 ### R2-5【P1 · 回归 + 新增】两条守卫同时红
@@ -242,7 +247,7 @@
 5. **导出提示披露口径**：文档说「导出不含敏感字段」而实现与单测锁死的是另一套说法——哪个是准的。
 6. **bootstrap 兜底值（S-1）**：第一轮就建议单独排期，至今未动。
 7. **`deploy/business.env` 处置**：加进 `.gitignore` 还是改成示例文件。
-8. **生成器与版权守卫互斥（R2-3）**：让生成器输出头部，还是让守卫排除生成物。
+8. ~~**生成器与版权守卫互斥（R2-3）**：让生成器输出头部，还是让守卫排除生成物。~~ **（2026-12-04 已定：选「让生成器输出头部」，`export_contract.render()` 现在会写 `LICENSE_HEADER`，两个守卫不再互斥。）**
 
 ---
 
@@ -330,3 +335,39 @@ node 'C:\Users\83289\Documents\HRMS\coreHR\scripts\check-private-package-isolati
 ### 门禁产物清单（仓库外）
 
 `backend-gate.log`、`backend-junit.xml`、`backend-targeted-rerun.log`、`frontend-gate.log`、`frontend-rerun.log`、`npm-audit.json`、`license-guard.txt`、`downgrade-guards.json`、`changed-files.txt`、`check-contract.py`、`scan-downgrade-guards.py`、`gate-backend.sh`、`gate-frontend.sh`、`gate-frontend-rerun.sh`
+
+---
+
+## 10. 修复轮补记（2026-12-04）
+
+本节记录 §3 五个阻断项的**实际修复与验证结果**。审计结论本身未被改写，只在 R2-4 段落补记了钉死的根因（见该节）。
+
+| 编号 | 修法 | 验证 |
+|---|---|---|
+| R2-1 | `apps/api/tests/integration/conftest.py` 新增共享夹具 `synthetic_personnel_keys`（合成密钥，仅测试用）；`test_roster_demo.py` 3 个用例接入 | 一次性 Postgres + `corehr-api` 容器实跑：3 例由红转绿 |
+| R2-2 | `test_bpms_scenario_api.py` 4 个用例加 `@requires_enterprise`（沿用 `tests/enterprise_support.py` 的既有范式，**不改断言、不放宽授权**） | 同上：13 例由红转 skip |
+| R2-3 | `export_contract.render()` 改为输出 `LICENSE_HEADER`（与入库 `generated.ts` 逐字节一致），**不重新生成产物** | 同上：契约用例由红转绿 |
+| R2-4 | `PersonAvatar.test.tsx` 的 `png()` 改用 `Uint8Array` 构造响应体（根因见 R2-4 段落） | node:22 容器：`4 failed / 3 passed` → `7 passed`（40.6s → 0.69s）；宿主 node 26 同为 `7 passed` |
+| R2-5a | `FixedContactFields.tsx:89` `<Alert message>` → `<Alert title>` | `node scripts/check-antd-usage.mjs` → 0 处违规 |
+| R2-5b | `node scripts/apply-license-header.mjs` 补 18 个文件 | `node scripts/check-license-header.mjs` → 667 个源文件 0 处违规 |
+
+另外补了两件事：
+
+- **`scripts/check-ci.ps1`**（新增）：一条命令看 CI 结果。之前那套 `gh run view --jq '...含双引号...'` 在 PowerShell 5.1 里会被再解析拆成多个参数，gh 直接报 `accepts at most 1 arg(s)`；新脚本只用 `gh api` + `ConvertFrom-Json`，并支持 `-Sha`（短号自动补齐 40 位）、`-Run`、`-Wait`、`-TimeoutMinutes`。
+- **全部 `.ps1` 补 UTF-8 BOM**：PowerShell 5.1 读无 BOM 的 UTF-8 脚本按系统 ANSI（GBK）解码，GBK 双字节会吞掉字符串结尾的引号，`scripts/check-business-portable.ps1` 实测报 3 个解析错误。补 BOM 后 8 个跟踪脚本 + 11 个本机 `tmp/` 脚本全部解析 0 错误。改动是**纯前置 3 字节**，其余内容逐字节未变。
+
+### 10.1 一处需要纠正的过程结论
+
+我在本轮中途说过「R2-3 是审计脚本的挂载假象」（依据是本地跑出的 `FileNotFoundError: '/apps/web/...'`）。**该结论错误**：CI 后端日志里同一用例的失败是 `assert '// Copyright...' == '// BPMS-2026...'`，即文件存在、内容不一致——**R2-3 是真阻断**。本地之所以报 `FileNotFoundError`，是因为审计门禁只把 `apps/api` 挂到容器里，`parents[3]` 解析到了容器根 `/`。报告 §3 的原始结论（生成器不输出版权头、与版权守卫互斥）是对的。
+
+### 10.2 本机 node 版本与 CI 不一致
+
+- CI 与本审计门禁：**node v22.23.5**（`apps/web` 用例跑在 `node:22-slim` 容器内）
+- 本机：**node v26.13.1**
+
+差异会造成两类「只在一边红」：
+
+1. **R2-4 就是这么来的**：node 26 的 `globalThis.Blob` 是 Node 原生实现，node 22 下是 jsdom 的实现。
+2. 本机全量跑另有 1 例红：`src/business/tabSession.test.ts` —— `localStorage` 在本机 jsdom 环境里是 `undefined`（`TypeError: Cannot read properties of undefined (reading 'clear')`）。**该用例在 CI 的 node 22 上是通过的**（耗时 5ms），所以它不是 CI 阻断项，而是本机环境差异。
+
+> 结论：本轮所有「CI 红」的判定都以 **node 22** 为准；本机 node 26 的结果只能作参考，不能直接当红。
