@@ -70,6 +70,8 @@ compose.override.yml
 # Generated secrets or local certificates
 deploy/local/certs/
 deploy/local/secrets/
+# 业务部署用的真实环境变量文件（模板是 business.env.example，两者只差后缀）
+deploy/business.env
 
 # local Obsidian workspace metadata
 .obsidian/
