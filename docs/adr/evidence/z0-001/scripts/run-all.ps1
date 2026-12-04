@@ -1,4 +1,4 @@
-# Z0-001 复跑脚本 (PowerShell)
+﻿# Z0-001 复跑脚本 (PowerShell)
 # 在干净 Docker 环境中拉取镜像、起 PG/Redis、跑后端测试、跑前端测试与构建。
 # 失败或成功都执行 docker compose down -v，避免残留容器。
 
