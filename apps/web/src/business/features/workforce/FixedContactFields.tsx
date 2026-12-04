@@ -86,6 +86,6 @@ export function FixedContactField({kind, record, ambiguous, token, personId, edi
           onClick={() => {setDraft(null); setError("")}}>取消</Button>}
       </Space>}
     {invalid && <div role="alert">{value.includes("*") ? "请填写完整值，不要填写掩码。" : kind === "personal_email" ? "请填写有效的个人邮箱。" : "请填写包含 7 至 15 位数字的电话，可带国家区号。"}</div>}
-    {error && <Alert type="error" message={error} showIcon />}
+    {error && <Alert type="error" title={error} showIcon />}
   </Form.Item>
 }
