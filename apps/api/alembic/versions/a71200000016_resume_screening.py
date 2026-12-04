@@ -1,3 +1,6 @@
+# Copyright (c) 2026 coreHR 项目贡献者
+# 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+
 """隔离每次投递的内部简历评估；普通评估人角色不附带全局招聘权限。"""
 from alembic import op
 import sqlalchemy as sa

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 coreHR 项目贡献者
+# 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+
 """版本化的候选人联系方式口径，同时用于历史档案回填；不保存新的明文索引。"""
 import re
 

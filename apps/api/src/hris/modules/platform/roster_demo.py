@@ -1,3 +1,6 @@
+# Copyright (c) 2026 coreHR 项目贡献者
+# 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+
 """仅供本地开发：按当前在职人员的主要手机建立最小权限演示账号。"""
 import argparse
 import asyncio

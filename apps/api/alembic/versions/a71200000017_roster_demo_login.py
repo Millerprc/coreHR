@@ -1,3 +1,6 @@
+# Copyright (c) 2026 coreHR 项目贡献者
+# 许可证：coreHR Sustainable Use License v1.0（见仓库根目录 LICENSE）。本文件不是 OSI 开源。
+
 """本机演示员工使用手机号登录，首次改密。默认不创建任何账号。"""
 from alembic import op
 import sqlalchemy as sa
